@@ -15,6 +15,7 @@ from __future__ import annotations
 import asyncio
 import re
 import time
+import unicodedata
 from dataclasses import dataclass
 from typing import Any, Awaitable, Callable
 
@@ -103,7 +104,7 @@ INTERACTIVE = (
 
 def words(text: str) -> list[str]:
     out = []
-    for w in re.findall(r"[a-z0-9]+", text.lower()):
+    for w in re.findall(r"[^\W_]+", unicodedata.normalize("NFKC", text).casefold()):
         out.append(w[:-1] if len(w) > 3 and w.endswith("s") and not w.endswith("ss") else w)
     return out
 

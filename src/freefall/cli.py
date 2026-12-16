@@ -741,7 +741,13 @@ async def _run_async(args, cfg: Config, *, desktop=None) -> int:
     mode = "LIVE" if live else "dry-run (nothing is injected)"
     out(f"freefall {__version__} | mode={mode} | session {tele.session_id}")
 
-    provider = get_provider(cfg.provider, cfg)
+    streaming = getattr(args, "live_model", "") if desktop is not None else ""
+    if streaming:
+        from .live import make_backend as make_live_backend
+
+        provider = make_live_backend(streaming, cfg, silence_ms=cfg.live_silence_ms)
+    else:
+        provider = get_provider(cfg.provider, cfg)
     decider_spec = cfg.decider
     if not _vendor_has_key(cfg, decider_spec):
         out(f"decider {decider_spec}: key missing, using offline 'local' decider")
@@ -771,13 +777,26 @@ async def _run_async(args, cfg: Config, *, desktop=None) -> int:
     killswitch = KillSwitch()
     if desktop is not None:
         desktop.bind(killswitch)
-    if background:
-        from .window_session import BackgroundInput
 
-        exec_backend = BackgroundInput(backend.target)
-    else:
-        exec_backend = make_input_backend(live)
-    executor = Executor(exec_backend, clock, killswitch, live=live)
+    def make_executor(source, elements):
+        if background:
+            from .window_session import BackgroundInput
+
+            inputs = BackgroundInput(source.target)
+
+            def apply_native(cmd, hwnd, bounds):
+                if killswitch.stopped:
+                    raise RuntimeError("会话已停止")
+                inputs.apply_control(cmd, hwnd, bounds)
+
+            if elements is not None:
+                elements.apply_native = apply_native
+        else:
+            inputs = make_input_backend(live)
+        return Executor(inputs, clock, killswitch, live=live, elements=elements)
+
+    controls = desktop.controls if desktop is not None else None
+    executor = make_executor(backend, controls)
     call_soon = asyncio.get_running_loop().call_soon_threadsafe
 
     def capture_lost() -> None:
@@ -786,18 +805,18 @@ async def _run_async(args, cfg: Config, *, desktop=None) -> int:
         killswitch.trigger("screen capture failed")
         call_soon(executor.release_all)
 
-    ring = FrameRing(cfg.ring_size)
-    capturer = Capturer(
-        backend,
-        display,
-        clock,
-        ring,
-        fps=cfg.fps,
-        max_edge=cfg.max_edge,
-        jpeg_quality=cfg.jpeg_quality,
-        gate=ChangeGate(cfg.change_threshold, cfg.heartbeat_s),
-        on_capture_lost=capture_lost,
-    )
+    def make_capture(source, geometry):
+        return Capturer(
+            source, geometry, clock, FrameRing(cfg.ring_size),
+            fps=cfg.fps,
+            max_edge=cfg.max_edge,
+            jpeg_quality=cfg.jpeg_quality,
+            gate=ChangeGate(cfg.change_threshold, cfg.heartbeat_s),
+            on_capture_lost=capture_lost,
+        )
+
+    capturer = make_capture(backend, display)
+    ring = capturer.ring
     unit = "px" if sys.platform == "win32" else "pt"
     out(
         f"capture: {backend.name} display {display.display_id} {display.width_pt:.0f}x{display.height_pt:.0f} {unit} "
@@ -820,7 +839,7 @@ async def _run_async(args, cfg: Config, *, desktop=None) -> int:
     tasks = TaskStore(store, session=tele.session_id)
     from .act.ax import element_chain
 
-    brain = Brain(
+    brain_options = dict(
         provider=provider,
         decider=decider,
         ring=ring,
@@ -832,6 +851,7 @@ async def _run_async(args, cfg: Config, *, desktop=None) -> int:
         killswitch=killswitch,
         printer=out,
         on_action=None if desktop is None else desktop.action,
+        elements=controls,
         on_confirm=None if desktop is None else desktop.preview,
         cursor=cursor_position if window is None else None,
         ax_chain=None if sys.platform == "win32" else element_chain,
@@ -839,7 +859,6 @@ async def _run_async(args, cfg: Config, *, desktop=None) -> int:
             max_turns=cfg.turns_for("guide" if guide else "drive" if live else "dry-run"),
             guide=guide,
             background=background,
-            draw=desktop is None,
             max_seconds=cfg.max_seconds,
             max_tokens=cfg.max_tokens,
             frames_per_turn=cfg.frames_per_turn,
@@ -851,6 +870,10 @@ async def _run_async(args, cfg: Config, *, desktop=None) -> int:
         ),
     )
 
+    brain = Brain(**brain_options)
+    if desktop is not None:
+        desktop.restore(args, cfg, display, provider, brain)
+
     if background:
         from .brain.prompt import BACKGROUND_HINT
 
@@ -859,6 +882,12 @@ async def _run_async(args, cfg: Config, *, desktop=None) -> int:
             "One Windows window only. Use single left clicks on standard buttons or edit fields. "
             "Click a plain edit before typing. No modifier shortcuts, dragging or window management."
         )
+        if controls:
+            brain.hints.append(
+                "Prefer press #N for buttons, toggles, selections or expandable items. "
+                "Use type #N for a writable edit. It replaces the entire field. "
+                "Focus changes are unavailable. Never retry a stale element with a guessed pixel click."
+            )
 
     monitor = None
     if not args.no_tap:
@@ -877,8 +906,10 @@ async def _run_async(args, cfg: Config, *, desktop=None) -> int:
             brain.user_idle = monitor.idle_for
         if monitor.error:
             out(f"warning: {monitor.error}; Esc x2 and user-input interruption are OFF")
-            if live:
+            if live or (desktop is not None and args.realtime):
                 out("refusing --live without the input monitor")
+                if desktop is not None:
+                    desktop.send(dict(type="error", text="无法注册紧急停止快捷键，请重新启动 Freefall。"))
                 monitor.stop()
                 tasks.close()
                 tele.close()
@@ -894,6 +925,39 @@ async def _run_async(args, cfg: Config, *, desktop=None) -> int:
     task_text = args.text
     voice_task = None
     try:
+        if desktop is not None and args.realtime:
+            from .desktop_live import run as listen
+
+            async def select_window(index):
+                nonlocal capturer, executor
+                from .capture.window_win import WindowCapture
+                from .desktop_automation import Controls
+
+                target = args.targets[index - 1]
+                target.check()
+                try:
+                    await asyncio.to_thread(capturer.stop)
+                    args.capture.close()
+                    if killswitch.stopped:
+                        raise RuntimeError("会话已停止")
+                    args.capture = WindowCapture(target)
+                    desktop.controls = Controls(desktop.automation, target.display)
+                    executor = make_executor(args.capture, desktop.controls)
+                    capturer = make_capture(args.capture, target.display)
+                    capturer.start()
+                    if await capturer.ring.wait_first(timeout=5) is None:
+                        raise RuntimeError("无法获得目标窗口的画面")
+                    desktop.active_window = index
+                    desktop.send(dict(type="scope", window=index))
+                    brain_options.update(ring=capturer.ring, executor=executor, elements=desktop.controls)
+                except BaseException:
+                    killswitch.trigger("window switch failed")
+                    raise
+
+            return await listen(
+                desktop, brain_options, provider if streaming else None, cfg.max_seconds,
+                cfg=cfg, windows=1 + len(args.partners), select_window=select_window if args.partners else None,
+            )
         if args.voice or args.voice_file:
             from .audio.voice import TranscriptionFailed, VoiceDecisionFailed
 
@@ -948,7 +1012,7 @@ async def _run_async(args, cfg: Config, *, desktop=None) -> int:
     if desktop is not None:
         if capturer.last_error and (killswitch.stopped or not ring.newest()):
             result.error = capturer.last_error
-        desktop.finish(result)
+        desktop.finish(result, brain)
         return 0 if result.status in {"done", "asked"} or (not live and result.status == "unverified") else 1
 
     if result.status == "unverified":

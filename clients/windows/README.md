@@ -20,14 +20,24 @@ Keep the executable under `build` alongside the project's `.venv` directory
 at the repository root. The MSI build stages the same app under `bin` and
 provides its own Python runtime.
 
+The Windows desktop launcher reads `.env` from the repository root (or the
+installation root) at startup and for each task. Set `FREEFALL_PROVIDER`
+to a `vendor:model` to select it on startup. Restart after changing the
+default model. Nonempty provider keys and base URLs override the inherited
+environment for that worker. The panel can override the model or key for
+a task. Other settings, including safety controls, are ignored in this file.
+Without a configured default the app starts in offline demo mode. Keep
+`.env` private and outside Git.
+
 - Use **Ctrl+Alt+Space** or the tray icon to open the panel. The minus button
   hides it. The close button quits. Hold **Ctrl+Alt+V** to dictate and release
   to stop. The microphone button also toggles dictation. Both use the local
-  Windows desktop speech recognizer, with a 45-second limit. By default
-  review the text before submitting. **松开发送** opts into sending the
+  Windows desktop speech recognizer, with a 45-second limit. Interim speech
+  appears below the volume meter. Only recognized phrases enter the editor.
+  Review the text before submitting or enable **松开发送** to send the
   task and screenshot on shortcut release. It applies to an unchanged
   transcript started with an empty field and a real model. Manual dictation,
-  errors and timeouts never auto-submit. Control still requires approval.
+  errors, incomplete speech and timeouts never auto-submit. Control still requires approval.
   Enable **本地朗读回复** to hear model replies using a
   Windows voice. Starting dictation cancels speech.
 - The default **fake:demo** uses real screenshots and a scripted plan offline.
@@ -38,22 +48,41 @@ provides its own Python runtime.
   **使用此模型的 Windows 凭据** to use it again. Credentials are bound to the
   model and endpoint. **删除** forgets that binding. A typed key takes
   precedence over a saved one. The app never displays saved key values.
-- **预演** previews planned actions. **指导** only explains and marks up
-  the screen with points, circles, arrows and highlights. **控制** requests
-  permission each run. Because this frontend has no element table, every
-  action scored by the risk gate requires confirmation. Press **Y** while the
+- **预演** previews planned actions. **指导** explains and marks up the screen
+  without operating the computer. It stays selected for the next question.
+  The pointer and [screen drawing commands](../../src/freefall/draw.py) support
+  coordinates, numbered steps, shapes, ink, labels and answer cards. Headings,
+  bullets and code blocks have basic formatting. Read longer answers in the
+  panel. The overlay accepts no clicks. Marks fade after six seconds unless
+  kept. A named mark can be replaced or erased, and a rectangular erase
+  removes intersecting marks. Use **清除屏幕标注**, the tray menu or **Esc**
+  in the idle panel to clear marks. Starting another task also clears them.
+  In single-window mode, numbered element marks follow the control as it
+  moves. A coordinate mark can also attach to the unique smallest control
+  under its center. Freehand ink stays in place. Hiding a control, changing
+  its identity or losing the window drops the associated mark. SF Symbols
+  are unavailable.
+- **连续追问** is opt-in. Expand **本次追问摘要** to review the previous
+  questions and replies. The app holds up to six summaries in memory for
+  30 minutes each. It checks the model, service URL, mode, display geometry
+  and shared window identity before passing them to the planner. Turning
+  the option off clears the summaries. **新对话** also clears the current
+  draft, recent requests and marks. An answer never grants control permission.
+- **控制** requests permission each run. Every action scored by the risk
+  gate requires confirmation. Press **Y** while the
   prompt has focus to approve. For a pointer command the companion marks
   its target before confirmation. Moving the mouse can interrupt the action.
-  Prompts expire after 60 seconds. The mode resets to preview after a run.
-- **后台** requires one selected window. The agent can click standard Win32
-  push buttons and checkboxes, scroll, or click a plain Edit control and
-  then type. Authorization prompts can take focus. The input backend itself
-  uses targeted control messages, never global input. Password and read-only
-  edits, drags, modifier shortcuts and custom controls are unsupported.
-  Applications can ignore posted messages. Check the resulting screen.
+  Prompts expire after 60 seconds. Both control modes reset to preview after a run.
+- **后台** requires one selected window. UI Automation supports Invoke,
+  Toggle, SelectionItem, ExpandCollapse and Value on compatible controls.
+  `type #N` replaces a writable edit's entire value. Explicit focus changes
+  are refused. Coordinate commands still support standard Win32 buttons,
+  scrolling and plain Edit controls. Failed element operations never retry
+  as clicks. Authorization prompts and target applications can take focus.
+  Check the resulting screen before continuing.
 - **Esc twice** stops a running task. The tray menu also has a stop command.
   Input hooks may miss keys while an elevated application has focus.
-- **只共享一个窗口** limits preview, guide or background to the selected
+- **只共享一个窗口** limits preview, guide, Live or background to the selected
   top-level window. Separate dialogs are outside that scope. Keep the window
   visible, in place and at the same size. A change of owner, movement,
   minimization, a blank frame or a capture timeout stops sharing without
@@ -67,10 +96,111 @@ provides its own Python runtime.
   requests are kept for reuse until exit. Explicitly enabling session logs
   writes additional local events under the configured data directory.
 
+### Live voice guidance, window collaboration and delegation
+
+Choose **Live · 实时指导**. Choose a window for private sharing or leave
+the box unchecked for the entire display. Review the sharing prompt before
+approving. This mode only explains and draws. Use **本地朗读回复** with headphones
+for spoken replies. Use the tray stop command or press Esc twice to end
+the session. Each session has the configured `max_seconds` limit (120 seconds
+by default). The next session requires fresh permission.
+
+Choose **Live · 单窗口操作** to let a realtime model request specific actions.
+Select one window, review the microphone and window sharing prompt, then
+authorize background control. The model can request pages of enabled control
+names, roles and bounds from that window. Each press or single-line field
+replacement requires its own confirmation. Check the target and the entire
+replacement text. Declining leaves the conversation open. Detected speech
+cancels a pending request. An already dispatched action cannot be undone.
+
+Control references expire on a new lookup, interruption or operation.
+The client rechecks the target before dispatch and rejects moved controls.
+Standard Win32 buttons and edit fields use targeted messages to avoid
+activating the window. Other providers and the confirmation panel may take
+focus. Live has no global keyboard, pointer or pixel-click fallback.
+If more than two seconds of unsent microphone blocks accumulate, streaming
+stops so stale speech cannot continue to drive new requests.
+
+Choose **Live · 跨窗口协作** to select a starting window and up to three
+additional windows. Use the numbers shown in the panel when speaking, for
+example “读取窗口 1 的订单编号，切换到窗口 2，填入订单编号，先别提交。”
+The window list stays local. The realtime model learns the number of
+windows and the current index. Review the destination before approving a
+switch. A new capture buffer and control table replace the previous ones.
+Earlier content remains in the conversation and can inform later requests.
+Only one window is captured at a time. Keep selected windows in place.
+
+In both action modes, a realtime model can delegate a multi-step request to
+the ordinary planner selected in **模型和密钥**. Choose a real provider and
+configure its key in the project environment. Review the proposed task and
+planner before approving it. The planner receives text, the active window's
+control table and action history. The realtime model receives the outcome.
+One job runs at a time and stays in its original window. Ask for status, or
+open the panel with Ctrl+Alt+Space and use **停止委派任务，保留 Live**.
+Switch windows after completion or cancellation. Ending Live stops both.
+
+For applications with custom controls, Freefall reads UI Automation pattern
+availability. Invoke, Toggle, SelectionItem and ExpandCollapse support press
+actions. A writable Value pattern supports full field replacement. A control
+can advertise these even when its type is Custom. The exact patterns, owner,
+identity and bounds are checked again at dispatch. Password controls are
+excluded. A canvas with no accessible children, a separate process or a
+separate dialog may require manual interaction.
+
+- Leave the Live model blank to use Windows dictation. Capture continues
+  locally. Each final phrase goes to the ordinary planner with the current
+  screen. One phrase can wait while the planner is busy. New speech replaces
+  that pending phrase. Enable **连续追问** for context across these turns.
+- Set a realtime provider in the panel or `FREEFALL_LIVE_PROVIDER` in
+  `.env` to stream microphone audio and changing frames over one connection.
+  The provider maintains its own context. The shared Live adapter supports
+  Gemini Live, OpenAI Realtime and experimental Qwen Omni. Local-only speech
+  settings block audio streaming.
+- Qwen 3.5 Omni Flash Realtime can use the [regional endpoint](https://help.aliyun.com/zh/model-studio/omni-realtime-websocket-access)
+  without a workspace ID. For Beijing, set `FREEFALL_LIVE_PROVIDER=qwen:qwen3.5-omni-flash-realtime`
+  and `FREEFALL_DASHSCOPE_BASE_URL=https://dashscope.aliyuncs.com/api-ws/v1`.
+  Live sends a fresh frame at the start of each Qwen speech turn even when the screen stays still.
+  Qwen 3.8 needs the [workspace ID](https://help.aliyun.com/zh/model-studio/obtain-the-app-id-and-workspace-id)
+  in the realtime URL. See [the example settings](../../.env.example).
+  Windows reuses the project's `OPENAI_COMPATIBLE_API_KEY` when both URLs
+  belong to the same official DashScope region and any workspace IDs match.
+  An explicit `DASHSCOPE_API_KEY` takes precedence. The launcher keeps the
+  original key in one place.
+
+### Single-window controls
+
+When you share a window, a separate helper reads up to 150 visible elements
+from that window for the planner. It shares names, roles, geometry and
+enabled state. It skips password controls and omits field values from
+discovery. After an approved write it can compare the value locally and
+report whether it matched.
+The helper verifies process, window, runtime identity, name and position
+before a background action. A stale target or a timeout fails the request.
+Only active anchors are checked for movement, at most four times a second.
+While a task is capturing, keep the window itself in place. A kept mark
+can continue to follow after capture ends, until cleared or invalidated.
+Apps with custom-rendered interfaces may expose few or no UIA controls.
+
+Some browsers and desktop web clients populate their accessibility tree
+only after the first query. Freefall takes one additional sample for a fast
+initial read and refreshes stale control tables even on a static screen.
+When a new value is slow to appear, verification polls the same control
+without repeating the write.
+
+In desktop Excel, an editable cell can acknowledge UI Automation input
+without committing it. Freefall uses the selected window's
+[Office object model](https://learn.microsoft.com/windows/win32/api/oleacc/nf-oleacc-accessibleobjectfromwindow)
+to check the worksheet, cell position and address, write literal text and
+verify the stored value. Changing sheets invalidates the previous target.
+Word document surfaces can be tracked even when the provider exposes no
+editable Value pattern.
+
+### Verification
+
 For a Windows smoke test, run `build\Freefall.exe --smoke` with the app
 closed. It captures the real display offline, checks the scripted task and
-pointer events, opens both overlay windows, exercises the drawing primitives
-and exits. It never requests microphone access or injects input. Exit code
+pointer events, checks follow-up filtering and exercises drawing, replacement
+and erasure in the overlays. It never requests microphone access or injects input. Exit code
 zero indicates success. The Python tests in `tests/test_desktop.py` exercise
 the gate, mapping, cancellation and worker lifetime with simulated inputs.
 
@@ -81,7 +211,17 @@ use an offline planner. The credential tests use a simulated vault.
 ```powershell
 & ./clients/windows/desktop/test-voice.ps1
 $env:FREEFALL_WINDOWS_E2E = "1"
-.venv/Scripts/python.exe -B -m pytest -p no:cacheprovider tests/test_desktop.py tests/test_desktop_keys.py tests/test_window_session.py
+.venv/Scripts/python.exe -B -m pytest -p no:cacheprovider tests/test_desktop.py tests/test_desktop_guide.py tests/test_desktop_live.py tests/test_desktop_automation.py tests/test_desktop_env.py tests/test_desktop_keys.py tests/test_window_session.py
+```
+
+To exercise installed applications, build the desktop client first and
+enable the separate suite below. It uses new, unsaved Word and Excel
+documents and local test pages in temporary Chrome and Edge profiles.
+The tests close their windows and require no model key.
+
+```powershell
+$env:FREEFALL_WINDOWS_APPS = "1"
+.venv/Scripts/python.exe -B -m pytest -p no:cacheprovider tests/test_windows_apps.py
 ```
 
 ## Rust command-line client

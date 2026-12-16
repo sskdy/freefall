@@ -123,6 +123,8 @@ class ElementTable:
                 line += " = " + quote(value[:PROMPT_VALUE_CHARS])
             if el.get("enabled") is False:
                 line += " (disabled)"
+            elif "actions" in el:
+                line += " (" + ("/".join(el["actions"]) or "read-only") + ")"
             if el.get("layer"):
                 line += f" (in open {el['layer']})"
             out.append(f"{line} @{cx},{cy}")

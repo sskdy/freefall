@@ -1050,6 +1050,8 @@ class Brain:
                 self._last_mutating_cmd, self._changes_at_mutation = cmd, changes0
                 self._seq_at_mutation = seq0
                 self._last_posted_client_t = res.posted_client_t
+        if res.injected and not res.error:
+            timing.extra["injected"] = True
         status = "ok" if res.error is None else f"error: {res.error}"
         if self.cfg.dry_run and res.events:
             status = "ok, simulated"
@@ -1233,6 +1235,20 @@ class Brain:
             timing.extra["app_frame_seq"] = f.seq
 
     # ------------------------------------------------------------------- turn
+    def _planner_request(self, parts, context, frames):
+        prompt = system_prompt(
+            self.space,
+            pointer=self.pointer is not None and not self.cfg.guide,
+            elements=bool(self.table),
+            guide=self.cfg.guide,
+            platform=self.cfg.platform,
+            language=self.cfg.language,
+            app_client=self.cfg.app_client,
+            draw=self.cfg.draw,
+            draw_visible=self.cfg.draw_visible,
+        )
+        return [Message("system", prompt), Message("user", context)], list(frames) + self.extra_images
+
     async def _turn(self, turn: int) -> tuple[int, bool]:
         """Run one planner turn. Returns (#commands, stopped_early)."""
         frames = self.ring.latest(self.cfg.frames_per_turn)
@@ -1294,20 +1310,8 @@ class Brain:
             **{**parts, "hints": [h for h in self.hints if h not in self.private_hints], "app_notes": None}
         )
         self.feedback = []
-        images = list(frames) + self.extra_images
+        messages, images = self._planner_request(parts, context, frames)
         self.extra_images = []
-        prompt = system_prompt(
-            self.space,
-            pointer=self.pointer is not None and not self.cfg.guide,
-            elements=bool(table),
-            guide=self.cfg.guide,
-            platform=self.cfg.platform,
-            language=self.cfg.language,
-            app_client=self.cfg.app_client,
-            draw=self.cfg.draw,
-            draw_visible=self.cfg.draw_visible,
-        )
-        messages = [Message("system", prompt), Message("user", context)]
         self.print(
             f"turn {turn}: frame #{frame.seq} age {1000 * (request_t - obs_t):.0f} ms, "
             f"{frame.width}x{frame.height}, {len(frame.jpeg) // 1024} KB -> {self.provider.name}"
@@ -1757,6 +1761,28 @@ class Brain:
             if released:
                 self.print(f"released held input: {' '.join(e.describe() for e in released)}")
             raise
+
+    async def raw(self, lines):
+        frame = self.ring.newest()
+        if not frame or not lines:
+            raise ValueError("need a frame and at least one command")
+        table = self.elements.for_frame(frame.width, frame.height) if self.elements else None
+        commands = [parse_line(line, width=frame.width, height=frame.height, elements=table) for line in lines]
+        if any(not isinstance(c, Command) or "\n" in line or "\r" in line for c, line in zip(commands, lines)):
+            raise ValueError("invalid command batch")
+        self.task = "Direct commands"
+        try:
+            for i, cmd in enumerate(commands, 1):
+                t = self.clock.now()
+                await self._dispatch(cmd, ActionTiming(1, i, cmd.raw, frame.t, t, t, t, t), frame)
+                last = self.timings[-1].extra
+                if self.interrupted.is_set() or last["verdict"] == "deny" and not last.get("soft"):
+                    break
+        finally:
+            # MCP act, Live act and Insert end here, and the caller then goes
+            # back to Listening: never leave the mouse button down.
+            await self._let_go_bounded("direct commands ended")
+        return self.confirmed
 
     async def _run(self, task: str) -> RunResult:
         self.task = task

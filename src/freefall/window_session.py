@@ -166,6 +166,36 @@ class BackgroundInput:
                 return hwnd, (x, y)
             hwnd = child
 
+    def _check_edit(self, root, hwnd):
+        import win32con as c
+        import win32gui as gui
+
+        self._check_child(root, hwnd)
+        protected = gui.GetWindowLong(hwnd, c.GWL_STYLE) & (c.ES_PASSWORD | c.ES_READONLY)
+        if gui.GetClassName(hwnd).lower() != "edit" or protected:
+            raise RuntimeError("后台输入需要可编辑的普通 Windows 文本框")
+
+    def apply_control(self, cmd, hwnd, bounds):
+        """Recheck the UIA helper's native child before addressing it directly."""
+        import win32con as c
+        import win32gui as gui
+
+        root = self.target.check()
+        self._check_child(root, hwnd)
+        if hwnd == root or gui.GetWindowRect(hwnd) != tuple(bounds):
+            raise RuntimeError("控件已变化")
+        if cmd.verb == "el_press" and gui.GetClassName(hwnd).lower() == "button":
+            self._button(root, hwnd)
+        elif cmd.verb == "el_type":
+            self._check_edit(root, hwnd)
+            _, ok = gui.SendMessageTimeout(
+                hwnd, c.WM_SETTEXT, 0, cmd.args["text"], c.SMTO_ABORTIFHUNG, CONTROL_TIMEOUT_MS
+            )
+            if not ok:
+                raise RuntimeError("无法更新文本框")
+        else:
+            raise RuntimeError("不支持此控件操作")
+
     def _button(self, root, hwnd):
         import win32api
         import win32con as c
@@ -233,10 +263,7 @@ class BackgroundInput:
         # Never guess where text goes. Only address a previously clicked,
         # writable standard Win32 Edit, where ES_PASSWORD has defined meaning.
         hwnd = self.selected
-        self._check_child(root, hwnd)
-        protected = gui.GetWindowLong(hwnd, c.GWL_STYLE) & (c.ES_PASSWORD | c.ES_READONLY)
-        if gui.GetClassName(hwnd).lower() != "edit" or protected:
-            raise RuntimeError("后台键盘输入需要先点击可编辑的普通 Windows 文本框")
+        self._check_edit(root, hwnd)
         if event.kind == "unicode":
             data = event.text.encode("utf-16-le")
             for i in range(0, len(data), 2):

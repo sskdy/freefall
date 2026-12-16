@@ -159,6 +159,9 @@ def fixture_windows():
                 gui.ShowWindow(h, c.SW_SHOWNOACTIVATE)
             target, cover = windows
             edit = gui.CreateWindowEx(0, "EDIT", "", c.WS_CHILD | c.WS_VISIBLE, 10, 50, 220, 40, target, 0, 0, None)
+            gui.CreateWindowEx(
+                0, "EDIT", "do-not-share", c.WS_CHILD | c.WS_VISIBLE | c.ES_PASSWORD, 10, 5, 180, 28, target, 0, 0, None
+            )
             style = c.WS_CHILD | c.WS_VISIBLE | c.BS_AUTOCHECKBOX
             button = gui.CreateWindowEx(0, "BUTTON", "Check", style, 10, 100, 120, 35, target, 0, 0, None)
             gui.SetWindowPos(cover, c.HWND_TOPMOST, 40, 40, 280, 150, c.SWP_NOACTIVATE)
@@ -181,6 +184,255 @@ def fixture_windows():
     finally:
         stop.set()
         thread.join(timeout=2)
+
+
+@contextmanager
+def native_controls(target):
+    from pathlib import Path
+
+    exe = Path(__file__).resolve().parents[1] / "build" / "Freefall.exe"
+    if not exe.exists():
+        pytest.skip("Build the desktop client before running UIA checks")
+    with subprocess.Popen(
+        [str(exe), "--uia"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True, encoding="utf-8"
+    ) as helper:
+        timer = threading.Timer(15, helper.kill)
+        timer.start()
+
+        def send(op, **options):
+            payload = dict(window=asdict(target), background=True, keep=[], op=op)
+            helper.stdin.write(json.dumps({**payload, **options}) + "\n")
+            helper.stdin.flush()
+            return json.loads(helper.stdout.readline())
+
+        try:
+            yield send
+        finally:
+            try:
+                helper.stdin.close()
+                helper.wait(timeout=2)
+            except (BrokenPipeError, subprocess.TimeoutExpired):
+                helper.kill()
+            finally:
+                timer.cancel()
+
+
+@desktop_only
+def test_uia_tracking_and_native_patterns():
+    import win32con as c
+    import win32gui as gui
+
+    from freefall.window_session import bind, window_bounds
+
+    with fixture_windows() as (target, _, edit, button):
+        x, y, right, bottom = window_bounds(target.hwnd)
+        with native_controls(target) as send:
+            result = send("read", bounds=[x, y, right - x, bottom - y], limit=150, table="a")
+            assert "do-not-share" not in str(result)
+            assert sum(e["role"] == "AXTextField" for e in result["elements"]) == 1
+            anchors = {e["role"]: "a:" + str(e["n"]) for e in result["elements"]}
+            toggle = anchors["AXCheckBox"]
+            assert send("el_press", anchor=toggle, background=False).get("failed")
+            assert not gui.SendMessage(button, c.BM_GETCHECK, 0, 0)
+            native = send("el_press", anchor=toggle)
+            assert native["hwnd"] == button
+            assert not gui.SendMessage(button, c.BM_GETCHECK, 0, 0)
+            source = BackgroundInput(bind(target))
+            press = Command("el_press", {}, "press #1")
+            with pytest.raises(RuntimeError):
+                source.apply_control(press, edit, gui.GetWindowRect(edit))
+            with pytest.raises(RuntimeError):
+                source.apply_control(press, button, [0, 0, 0, 0])
+            source.apply_control(press, button, native["bounds"])
+            assert gui.SendMessage(button, c.BM_GETCHECK, 0, 0)
+            native = send("el_type", anchor=anchors["AXTextField"], text="新的文字")
+            assert native["hwnd"] == edit
+            replace_text = Command("el_type", {"text": "新的文字"}, 'type #2 "新的文字"')
+            source.apply_control(replace_text, edit, native["bounds"])
+            assert gui.GetWindowText(edit) == "新的文字"
+            gui.MoveWindow(button, 30, 90, 120, 35, True)
+            assert send("track", keep=[toggle])["offsets"][toggle] == [20, -10]
+            assert send("el_press", anchor=toggle).get("error") == "stale_target"
+            gui.ShowWindow(button, c.SW_HIDE)
+            assert toggle not in send("track", keep=[toggle])["offsets"]
+
+
+@desktop_only
+def test_live_window_with_native_controls(monkeypatch, tmp_path):
+    import win32con as c
+    import win32gui as gui
+
+    from freefall.desktop import Desktop
+    from test_desktop_live import InteractiveBackend, WINDOW_LIVE
+
+    monkeypatch.setenv("FREEFALL_DATA_DIR", str(tmp_path))
+    backend = InteractiveBackend()
+    monkeypatch.setattr("freefall.live.make_backend", lambda *a, **kw: backend)
+    approvals = []
+    with fixture_windows() as (target, cover, edit, button), native_controls(target) as send:
+        def respond(event):
+            if event["type"] == "confirm":
+                if event["action"]:
+                    approvals.append(event)
+                    if len(approvals) == 3:
+                        gui.MoveWindow(button, 30, 90, 120, 35, True)
+                ui.receive(dict(id=event["id"], allow=True))
+            elif event["type"] == "uia":
+                message = {k: v for k, v in event.items() if k not in {"type", "id"}}
+                ui.receive(dict(id=event["id"], uia=send(**message)))
+
+        async def act(role, **args):
+            result = await backend.call("find")
+            assert "do-not-share" not in str(result)
+            (ref,) = [row["ref"] for row in result["controls"] if row["role"] == role]
+            return await backend.call("act", ref=ref, **args)
+
+        async def audio():
+            yield b"\0" * 2400
+            foreground = gui.GetForegroundWindow()
+            assert (await act("checkbox", operation="press"))["ok"]
+            assert gui.SendMessage(button, c.BM_GETCHECK, 0, 0)
+            assert gui.GetForegroundWindow() == foreground, (target.hwnd, cover, "toggle")
+            assert (await act("textfield", operation="type", text="实时操作"))["ok"]
+            assert gui.GetWindowText(edit) == "实时操作"
+            assert gui.GetForegroundWindow() == foreground, (target.hwnd, cover, "set value")
+            assert (await act("checkbox", operation="press"))["error"] == "stale_target"
+            assert gui.SendMessage(button, c.BM_GETCHECK, 0, 0)
+            assert gui.GetWindowText(cover) == "cover"
+            assert gui.GetForegroundWindow() == foreground
+            await backend.close()
+            await asyncio.Event().wait()
+
+        monkeypatch.setattr("freefall.desktop_live.microphone", audio)
+        ui = Desktop(respond)
+        request = dict(WINDOW_LIVE, window=asdict(target))
+        assert asyncio.run(asyncio.wait_for(ui.run(request), 12)) == 0
+        assert len(approvals) == 3
+
+
+@desktop_only
+def test_pattern_driven_third_party_controls(tmp_path):
+    from pathlib import Path
+
+    import win32gui as gui
+
+    from freefall._win32 import ensure_dpi_aware
+    from freefall.window_session import identity, window_bounds
+
+    ensure_dpi_aware()
+    framework = Path(os.environ["WINDIR"]) / "Microsoft.NET/Framework64/v4.0.30319"
+    fixture = Path(__file__).resolve().parents[1] / "clients/windows/desktop/tests/CustomControls.cs"
+    exe = tmp_path / "controls.exe"
+    subprocess.run([
+        str(framework / "csc.exe"), "/nologo", f"/out:{exe}", f"/lib:{framework / 'WPF'}",
+        "/r:PresentationFramework.dll,PresentationCore.dll,WindowsBase.dll,System.Xaml.dll",
+        "/r:UIAutomationTypes.dll,UIAutomationProvider.dll",
+        str(fixture),
+    ], check=True, timeout=15)
+    try:
+        with subprocess.Popen([str(exe)], stdout=subprocess.PIPE, creationflags=subprocess.CREATE_NO_WINDOW) as app:
+            timer = threading.Timer(20, app.kill)
+            timer.start()
+            try:
+                hwnd = int(app.stdout.readline())
+                target = identity(hwnd)
+                x, y, right, bottom = window_bounds(hwnd)
+                with native_controls(target) as send:
+                    result = send("read", bounds=[x, y, right - x, bottom - y], limit=150, table="test")
+                    assert "private-original" not in str(result)
+                    controls = {row["title"]: row for row in result["elements"]}
+                    assert controls["Apply"]["actions"] == ["press"], result
+                    assert controls["Destination"]["actions"] == ["type"]
+                    assert controls["Locked"]["actions"] == []
+
+                    def apply(name, op, text=""):
+                        return send(op, anchor="test:" + str(controls[name]["n"]), text=text)
+
+                    assert apply("Locked", "el_type", "no").get("error")
+                    assert apply("Apply", "el_press")["ok"]
+                    for _ in range(50):
+                        if gui.GetWindowText(hwnd) == "Applied":
+                            break
+                        threading.Event().wait(0.01)
+                    assert gui.GetWindowText(hwnd) == "Applied"
+                    assert apply("Destination", "el_type", "已更新")["ok"]
+                    assert gui.GetWindowText(hwnd) == "已更新"
+            finally:
+                timer.cancel()
+                app.kill()
+    finally:
+        exe.unlink(missing_ok=True)
+
+
+@desktop_only
+def test_cross_window_delegate_isolated_live_session(monkeypatch, tmp_path):
+    import win32con as c
+    import win32gui as gui
+
+    from freefall.desktop import Desktop
+    from freefall.providers.fake import FakeProvider
+    from test_desktop_live import InteractiveBackend, WINDOW_LIVE
+
+    monkeypatch.setenv("FREEFALL_DATA_DIR", str(tmp_path))
+    backend = InteractiveBackend()
+    planner = FakeProvider()
+    monkeypatch.setattr("freefall.live.make_backend", lambda *a, **kw: backend)
+    monkeypatch.setattr("freefall.providers.get_provider", lambda *a, **kw: planner)
+    frames, scopes, states = [], [], []
+    send_frame = backend.send_frame
+
+    async def capture_frame(frame, note=""):
+        frames.append(frame.display.display_id)
+        return await send_frame(frame, note)
+
+    backend.send_frame = capture_frame
+    with fixture_windows() as first, fixture_windows() as second:
+        with native_controls(first[0]) as a, native_controls(second[0]) as b:
+            def respond(event):
+                if event["type"] == "scope":
+                    scopes.append(event["window"])
+                if event["type"] == "job":
+                    states.append(event["state"])
+                if event["type"] == "confirm":
+                    ui.receive(dict(id=event["id"], allow=True))
+                elif event["type"] == "uia":
+                    send = (a, b)[ui.active_window - 1]
+                    message = {k: v for k, v in event.items() if k not in {"type", "id"}}
+                    ui.receive(dict(id=event["id"], uia=send(**message)))
+
+            async def audio():
+                yield b"\0" * 2400
+                while not frames:
+                    await asyncio.sleep(0.01)
+                call = backend.call
+                controls = (await call("find"))["controls"]
+                caption = next(row["name"] for row in controls if row["role"] == "checkbox")
+                assert (await call("task", op="switch", window=2))["ok"]
+                while frames[-1] != second[0].hwnd:
+                    await asyncio.sleep(0.01)
+                controls = (await call("find"))["controls"]
+                ids = {row["role"]: int(row["ref"].split(".")[1]) for row in controls}
+                planner.scripts = [
+                    f'type #{ids["textfield"]} "{caption}"\npress #{ids["checkbox"]}\ndone "finished"\n',
+                    'done "finished"\n',
+                ]
+                assert (await call("task", op="delegate", text=f"填写 {caption} 并勾选"))["ok"]
+                while not states or states[-1] == "running":
+                    await asyncio.sleep(0.02)
+                assert gui.GetWindowText(first[2]) == ""
+                assert gui.GetWindowText(second[2]) == caption == "Check"
+                assert not gui.SendMessage(first[3], c.BM_GETCHECK, 0, 0)
+                assert gui.SendMessage(second[3], c.BM_GETCHECK, 0, 0)
+                assert all(not row["images"] for row in planner.calls)
+                assert states[-1] == "done", states
+                await backend.close()
+                await asyncio.Event().wait()
+
+            monkeypatch.setattr("freefall.desktop_live.microphone", audio)
+            ui = Desktop(respond)
+            request = dict(WINDOW_LIVE, window=asdict(first[0]), partners=[asdict(second[0])], provider="ollama:vision")
+            assert asyncio.run(asyncio.wait_for(ui.run(request), 12)) == 0
+            assert scopes == [2] and frames[0] == first[0].hwnd
 
 
 @desktop_only

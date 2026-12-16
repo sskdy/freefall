@@ -11,8 +11,7 @@ from .. import draw
 from ..act.quartz import DryRunBackend
 from ..act.executor import Executor, ExecResult
 from ..brain.loop import STOPPED_BEFORE_SEND, Brain
-from ..clock import ActionTiming
-from ..commands import COORD_VERBS, ELEMENT_REF_VERBS, GUIDE_VERBS, MUTATING, Command, describe_command, parse_line
+from ..commands import COORD_VERBS, ELEMENT_REF_VERBS, GUIDE_VERBS, MUTATING, describe_command
 from ..elements import _clean_text
 from ..act.keys import normalize_key
 from ..safety.gate import MODIFIER_KEYS, SafetyGate, _unside
@@ -530,28 +529,6 @@ class SessionBrain(Brain):
         result = await super().run(task)
         await self.report_updates()
         return result
-
-    async def raw(self, lines):
-        frame = self.ring.newest()
-        if not frame or not lines:
-            raise ValueError("need a frame and at least one command")
-        table = self.elements.for_frame(frame.width, frame.height) if self.elements else None
-        commands = [parse_line(line, width=frame.width, height=frame.height, elements=table) for line in lines]
-        if any(not isinstance(c, Command) or "\n" in line or "\r" in line for c, line in zip(commands, lines)):
-            raise ValueError("invalid command batch")
-        self.task = "Direct commands"
-        try:
-            for i, cmd in enumerate(commands, 1):
-                t = self.clock.now()
-                await self._dispatch(cmd, ActionTiming(1, i, cmd.raw, frame.t, t, t, t, t), frame)
-                last = self.timings[-1].extra
-                if self.interrupted.is_set() or last["verdict"] == "deny" and not last.get("soft"):
-                    break
-        finally:
-            # MCP act, Live act and Insert end here, and the caller then goes
-            # back to Listening: never leave the mouse button down.
-            await self._let_go_bounded("direct commands ended")
-        return self.confirmed
 
     async def _release_after_stalled_move(self):
         """The move back stalled: send `release mouse` without waiting for

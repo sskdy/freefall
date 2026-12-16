@@ -7,7 +7,11 @@ import json
 import os
 import secrets
 import sys
+from contextlib import contextmanager, nullcontext
 from pathlib import Path
+from urllib.parse import urlsplit
+
+from dotenv import dotenv_values
 
 from . import draw
 from .act.events import HeldState, plan_events
@@ -15,15 +19,92 @@ from .act.executor import ExecResult
 from .act.mapping import Mapping
 from .cli import DEFAULT_PING_MODELS, _config_from_args, _run_async, build_parser
 from .commands import POINTER, describe_command
-from .config import load_config, split_spec
+from .config import DEFAULT_BASE_URLS, DEFAULT_KEY_ENVS, check_base_url, load_config, split_spec
 from .desktop_keys import update_key, use_key
 from .providers import VENDORS
 from .redact import redact
 from .window_session import WindowId
 
-# Bound both sides of the pipe even if a client forgets the line terminator.
-MAX_LINE = 65536
+# Bounded UTF-8 request including the optional recent turns and escaped text.
+MAX_LINE = 128 * 1024
 DEMO = "fake:demo"
+MAX_WINDOWS = 4  # Keep the complete sharing scope reviewable in one prompt.
+
+
+def _shared_bailian_workspace(values):
+    """Allow sharing only between official HTTPS endpoints in this project.
+
+    Regional endpoints may share a key on the same official host. If the
+    chat address names a workspace the Live address must name that one.
+    """
+    chat = urlsplit(values.get("FREEFALL_OPENAI_COMPATIBLE_BASE_URL") or "")
+    stream = urlsplit(values.get("FREEFALL_DASHSCOPE_BASE_URL") or "")
+    for url in (chat, stream):
+        if url.scheme != "https" or url.port not in (None, 443) or url.query or url.fragment:
+            return False
+    if chat.path.rstrip("/") != "/compatible-mode/v1" or stream.path.rstrip("/") != "/api-ws/v1":
+        return False
+    from .live.qwen import REGIONAL_HOSTS
+
+    if stream.hostname in REGIONAL_HOSTS.values():
+        return chat.hostname == stream.hostname
+
+    workspace, _, suffix = (stream.hostname or "").partition(".")
+    region, _, domain = suffix.partition(".")
+    prefix, _, identifier = workspace.partition("-")
+    return (
+        domain == "maas.aliyuncs.com"
+        and region in REGIONAL_HOSTS
+        and workspace.isascii()
+        and prefix.isalpha()
+        and identifier.isalnum()
+        and chat.hostname in {stream.hostname, REGIONAL_HOSTS[region]}
+    )
+
+
+@contextmanager
+def project_env(path: Path):
+    """Read only provider settings from the launcher's explicit project root."""
+    values = dotenv_values(path, encoding="utf-8-sig", interpolate=False) if path.is_file() else {}
+    selected = (values.get("FREEFALL_PROVIDER") or "").strip() or DEMO
+    vendor, model = split_spec(selected)
+    if vendor not in VENDORS or not model or not selected.isprintable():
+        raise ValueError(".env 中的 FREEFALL_PROVIDER 应为 vendor:model")
+    allowed = {key for names in DEFAULT_KEY_ENVS.values() for key in names}
+    allowed.update({"FREEFALL_PROVIDER", "FREEFALL_LIVE_PROVIDER"})
+    for name in DEFAULT_BASE_URLS.keys() | DEFAULT_KEY_ENVS.keys():
+        key = f"FREEFALL_{name.upper().replace('-', '_')}_BASE_URL"
+        if values.get(key):
+            check_base_url(name, values[key])
+            allowed.add(key)
+    overrides = {k: v for k, v in values.items() if k in allowed and v}
+    if (
+        overrides.get("OPENAI_COMPATIBLE_API_KEY")
+        and not (overrides.get("DASHSCOPE_API_KEY") or os.getenv("DASHSCOPE_API_KEY"))
+        and _shared_bailian_workspace(overrides)
+    ):
+        overrides["DASHSCOPE_API_KEY"] = overrides["OPENAI_COMPATIBLE_API_KEY"]
+    previous = {k: os.getenv(k) for k in overrides}
+    try:
+        os.environ.update(overrides)
+        yield selected
+    finally:
+        for key, value in previous.items():
+            if value is None:
+                os.environ.pop(key, None)
+            else:
+                os.environ[key] = value
+
+
+def model_catalog(selected):
+    defaults = [DEMO, selected, load_config().provider, *DEFAULT_PING_MODELS.values()]
+    return dict(
+        type="models",
+        max_windows=MAX_WINDOWS,
+        options=list(dict.fromkeys(defaults)),
+        selected=selected,
+        live_model=os.getenv("FREEFALL_LIVE_PROVIDER", "").strip(),
+    )
 
 
 def prepare(data):
@@ -32,13 +113,35 @@ def prepare(data):
     text = data.get("text")
     live = data.get("live", False)
     guide = data.get("guide", False)
+    realtime = data.get("realtime", False)
+    model = data.get("live_model", "")
     background = data.get("background", False)
+    if not isinstance(realtime, bool) or not isinstance(model, str) or (model and not realtime):
+        raise ValueError("无效的 Live 设置")
+    if realtime:
+        from .live import LIVE_VENDORS
+
+        if live or guide == background:
+            raise ValueError("Live 需要选择指导或单窗口操作")
+        if background and (not model or data.get("uia") is not True):
+            raise ValueError("Live 单窗口操作需要实时模型和控件服务")
+        if model:
+            vendor, name = split_spec(model)
+            if not name or vendor not in LIVE_VENDORS or vendor == "fake" or not model.isprintable():
+                raise ValueError("请选择实时语音模型")
+        text = "Live"
     window = WindowId.parse(data["window"]) if data.get("window") is not None else None
     private = window is not None
     if data.get("private", private) is not private:
         raise ValueError("共享范围与窗口选择不一致")
     if not isinstance(background, bool) or (background and (window is None or live or guide)):
         raise ValueError("后台操作需要选择一个窗口")
+    partners = data.get("partners", [])
+    if not isinstance(partners, list) or len(partners) >= MAX_WINDOWS or (partners and not (realtime and background)):
+        raise ValueError("协作窗口仅适用于 Live 后台操作，且不能超出共享上限")
+    partners = [WindowId.parse(item) for item in partners]
+    if partners and len({item.hwnd for item in [window, *partners]}) != len(partners) + 1:
+        raise ValueError("不能重复选择同一个窗口")
     if window and live:
         raise ValueError("单窗口共享不能使用全局控制，请选择后台模式")
     if not isinstance(guide, bool) or (guide and live):
@@ -49,22 +152,26 @@ def prepare(data):
     if not isinstance(spec, str) or split_spec(spec)[0] not in VENDORS:
         raise ValueError("Use vendor:model")
     scripted = split_spec(spec)[0] == "fake"
-    if scripted and (live or guide or background or spec != DEMO):
+    if scripted and (live or guide or background or spec != DEMO) and not model:
         raise ValueError("Demo is available only in preview")
     live = live or background
     args = build_parser().parse_args(["run", "--live" if live else "--dry-run"])
     args.provider, args.text, args.decider = spec.strip(), text.strip(), "local"
     args.guide = guide
     args.window = window
+    args.partners = partners
     args.background = background
+    args.realtime = realtime
+    args.live_model = model
+    args.memory = data.get("memory") is True and not scripted and not model
+    args.history = data.get("history") if args.memory else None
     args.quiet = True
     cfg = _config_from_args(args)
     cfg.dry_run = not live
     cfg.confirmations = True
     cfg.risk_check = "mutating"
     if live:
-        # With no UIA element table the local decider cannot identify what
-        # a pixel click targets. Ask on the entire risk score range [0, 1].
+        # Keep the entire risk score range gated, even with a UIA table.
         cfg.risk_threshold = 0.0
         cfg.risk_fast_path = False
     cfg.runs_dir = str(Path(cfg.data_dir) / "runs")
@@ -77,6 +184,47 @@ class Desktop:
         self.pending = None
         self.task = None
         self.switch = None
+        self.conversation = None
+        self.annotations = ""
+        self.controls = self.query = None
+        self.active_window = 1
+        self.cancel_job = None
+        self.speech = asyncio.Queue(maxsize=1)
+
+    async def automation(self, **request):
+        token = secrets.token_hex(16)
+        answer = asyncio.get_running_loop().create_future()
+        if self.query:
+            raise RuntimeError("控件查询繁忙")
+        self.query = token, answer
+        try:
+            self.send(dict(type="uia", id=token, **request))
+            async with asyncio.timeout(6):
+                response = await answer
+            if response.get("failed"):
+                raise RuntimeError("控件服务不可用，任务已停止")
+            return response
+        except TimeoutError:
+            raise RuntimeError("控件服务超时，任务已停止") from None
+        finally:
+            self.query = None
+
+    def restore(self, args, cfg, display, provider, brain):
+        if not args.memory:
+            return
+        from .desktop_history import Conversation
+
+        mode = "guide" if args.guide else "background" if args.background else "drive" if args.live else "dry-run"
+        if args.realtime:
+            mode = "listening"
+        endpoint = getattr(provider, "base_url", None) or cfg.base_url_unchecked(split_spec(cfg.provider)[0])
+        self.conversation = Conversation(
+            args.history, provider=cfg.provider, endpoint=str(endpoint), mode=mode, display=display, window=args.window
+        )
+        hint = self.conversation.hint()
+        if hint:
+            brain.hints.append(hint)
+            brain.private_hints.append(hint)
 
     def bind(self, switch):
         self.switch = switch
@@ -90,18 +238,36 @@ class Desktop:
     def receive(self, message):
         if not isinstance(message, dict) or message.get("stop") is True:
             self.stop()
+        elif message.get("stop_job") is True:
+            if self.cancel_job:
+                self.cancel_job()
+        elif self.query and message.get("id") == self.query[0] and isinstance(message.get("uia"), dict):
+            if not self.query[1].done():
+                self.query[1].set_result(message["uia"])
+        elif message.get("finish") is True or isinstance(message.get("utterance"), str):
+            text = None if message.get("finish") else message["utterance"].strip()[:4096]
+            if text != "":
+                if self.speech.full():
+                    self.speech.get_nowait()
+                self.speech.put_nowait(text)
         elif self.pending:
             token, answer = self.pending
             if message.get("id") == token and not answer.done():
                 answer.set_result(message.get("allow") is True)
 
-    async def ask(self, prompt, timeout=60, *, action=False):
+    async def ask(self, prompt, timeout=60, *, action=False, window=None):
+        if self.pending is not None:
+            return False
         token = secrets.token_hex(16)
         answer = asyncio.get_running_loop().create_future()
         self.pending = token, answer
         try:
-            self.send({"type": "confirm", "text": prompt, "id": token, "action": action})
-            return await asyncio.wait_for(answer, timeout)
+            event = {"type": "confirm", "text": prompt, "id": token, "action": action}
+            if window is not None:
+                event["window"] = window
+            self.send(event)
+            async with asyncio.timeout(timeout):
+                return await answer
         except TimeoutError:
             return False
         finally:
@@ -109,7 +275,10 @@ class Desktop:
             self.send({"type": "dismiss", "id": token})
 
     async def confirm(self, cmd, verdict):
-        return await self.ask(f"{describe_command(cmd)}\n{verdict.reason}", action=True)
+        effect = "将替换输入框中的全部内容。\n" if cmd.verb == "el_type" else ""
+        if el := cmd.args.get("element"):
+            effect += f"窗口画面中的位置 ({el['x']}, {el['y']})，大小 {el['w']} × {el['h']}\n"
+        return await self.ask(f"{effect}{describe_command(cmd)}\n{verdict.reason}", action=True)
 
     @staticmethod
     def _point(events):
@@ -124,9 +293,12 @@ class Desktop:
 
     def action(self, result: ExecResult, frame=None):
         cmd = result.command
-        if frame and not result.error and (cmd.verb == "point_at" or draw.is_legacy(cmd)):
+        if cmd.verb == "done" and not result.error:
+            return  # The result event carries the summary. Keep the last reply visible.
+        if frame and not result.error and (cmd.verb in {"point_at", "el_point"} or cmd.verb in draw.ALL_DRAW_VERBS):
             self.mark(cmd, Mapping.for_frame(frame))
-            return
+            if draw.base_verb(cmd.verb) != "answer":
+                return
         point = None if result.error else self._point(result.events)
         reply = not result.error and cmd.verb in {"say", "answer", "el_answer"}
         text = cmd.args["text"] if reply else cmd.verb
@@ -134,9 +306,35 @@ class Desktop:
 
     def mark(self, cmd, mapping):
         a = cmd.args
-        if cmd.verb == "point_at":
+        shape = draw.base_verb(cmd.verb)
+        anchor = self.controls.anchor(cmd) if self.controls else None
+        if self.conversation and shape != "answer":
+            # Only successful visible annotations belong in a follow-up.
+            # brain.confirmed also contains denied commands and typed text.
+            label = draw.text_of(cmd)
+            if label:
+                self.annotations = (self.annotations + " " + label)[: self.conversation.ANSWER_LIMIT]
+        if "element" in a:
+            if not anchor:
+                return
+            box = a["element"]
+            x, y, w, h = (box[k] for k in ("x", "y", "w", "h"))
+            cx, cy = x + w // 2, y + h // 2
+            if shape in {"box", "highlight", "ellipse"}:
+                a = dict(a, x=x, y=y, w=w, h=h)
+            elif shape == "arrow":
+                a = dict(a, x1=cx - w, y1=cy - h, x2=cx, y2=cy)
+            elif shape == "circle":
+                a = dict(a, x=cx, y=cy, r=max(w, h) / 2)
+            else:
+                a = dict(a, x=cx, y=cy)
+        if cmd.verb in {"point_at", "el_point"}:
             point = mapping.to_global(a["x"], a["y"])
-            self.send({"type": "action", "text": a.get("label") or "↖", "point": list(point)})
+            if anchor:
+                self.send(dict(type="mark", shape="ellipse", anchor=anchor, style={},
+                               geometry=[*mapping.scale_delta(x, y), *mapping.scale_delta(w, h)],
+                               bounds=[mapping.origin_x, mapping.origin_y, mapping.width_pt, mapping.height_pt]))
+            self.send({"type": "action", "text": a.get("label") or "↖", "point": list(point), "anchor": anchor})
             return
 
         def local(x, y):
@@ -144,26 +342,71 @@ class Desktop:
             return gx - mapping.origin_x, gy - mapping.origin_y
 
         geometry = []
-        if cmd.verb == "arrow":
+        if "moves" in a:
+            x, y = a["x"], a["y"]
+            geometry.extend(local(x, y))
+            for dx, dy in a["moves"]:
+                x, y = x + dx, y + dy
+                geometry.extend(local(x, y))
+        elif "pts" in a:
+            for x, y in a["pts"]:
+                geometry.extend(local(x, y))
+        elif "x1" in a:
             geometry = [*local(a["x1"], a["y1"]), *local(a["x2"], a["y2"])]
-        elif cmd.verb == "highlight":
-            geometry = [*local(a["x"], a["y"]), *mapping.scale_delta(a["w"], a["h"])]
-        elif cmd.verb == "circle":
-            geometry = [*local(a["x"], a["y"]), *mapping.scale_delta(a["r"], a["r"])]
+        elif "x" in a:
+            geometry.extend(local(a["x"], a["y"]))
+            if "w" in a:
+                geometry.extend(mapping.scale_delta(a["w"], a["h"]))
+            elif "r" in a:
+                geometry.extend(mapping.scale_delta(a["r"], a["r"]))
+        style = {k: a[k] for k in ("id", "keep", "color", "width", "speed", "straight", "label", "text", "n") if k in a}
+        if "moves" in a:
+            style.setdefault("speed", draw.SPEED_PRESETS["normal"])
         bounds = [mapping.origin_x, mapping.origin_y, mapping.width_pt, mapping.height_pt]
-        self.send({"type": "mark", "shape": cmd.verb, "geometry": geometry, "bounds": bounds})
+        event = dict(type="mark", shape=shape, geometry=geometry, bounds=bounds, style=style)
+        if anchor:
+            event["anchor"] = anchor
+        self.send(event)
 
     def status(self, text):
         self.send({"type": "status", "text": text[:2048]})
 
-    def finish(self, result):
-        self.send({"type": "result", "status": result.status, "text": result.error or result.summary or ""})
+    def finish(self, result, brain, *, kind="result"):
+        event = {"type": kind, "status": result.status, "text": result.error or result.summary or ""}
+        if self.conversation and result.status in {"done", "asked"} and not result.error:
+            answer = (" ".join(brain.said[-2:]) + self.annotations).strip() or result.summary or result.status
+            self.conversation.remember(brain.task, answer)
+            event["history"] = self.conversation.snapshot()
+        self.send(event)
 
     async def run(self, data):
         args, cfg = prepare(data)
-        use_key(cfg, data.get("key"), saved=data.get("saved") is True)
+        if not args.live_model:
+            use_key(cfg, data.get("key"), saved=data.get("saved") is True)
+        if args.realtime:
+            from .audio.stt import voice_stays_local
+
+            if args.live_model and voice_stays_local(cfg):
+                raise ValueError("当前语音隐私设置禁止向云端发送麦克风音频")
+            scope = "所选窗口" if args.window else "整个屏幕"
+            sharing = "持续发送麦克风原声和变化的画面" if args.live_model else "持续本地听写，每次识别完成发送文字与当前画面"
+            mode = "单窗口操作" if args.background else "指导"
+            if args.partners:
+                mode = "跨窗口协作"
+                scope = f"共 {len(args.partners) + 1} 个窗口，每次仅共享当前窗口，切换需确认，模型会保留之前的上下文"
+            if args.background:
+                sharing += "，可查询窗口控件名称和位置"
+            prompt = (
+                f"Live {mode} · {args.live_model or cfg.provider}\n{scope} · {sharing}。"
+                f"\n最长 {cfg.max_seconds:g} 秒，连按两次 Esc 结束。"
+            )
+            if not await self.ask(prompt):
+                self.send({"type": "cancelled"})
+                return 1
         prompt = "允许在选定窗口中后台操作？" if args.background else "允许本次任务控制鼠标和键盘？"
-        if args.live and not await self.ask(f"{cfg.provider} · {prompt}\n{args.text}"):
+        if args.realtime:
+            prompt += "仅限控件操作，每一步都需确认。说话可撤销待确认的操作。"
+        if args.live and not await self.ask(f"{args.live_model or cfg.provider} · {prompt}\n{args.text}"):
             self.send({"type": "cancelled"})
             return 1
         if args.window is None:
@@ -172,8 +415,13 @@ class Desktop:
         from .capture.window_win import WindowCapture
         from .window_session import bind
 
-        args.capture = WindowCapture(bind(args.window))
+        args.targets = [bind(item) for item in [args.window, *args.partners]]
+        args.capture = WindowCapture(args.targets[0])
         try:
+            if data.get("uia") is True:
+                from .desktop_automation import Controls
+
+                self.controls = Controls(self.automation, args.capture.target.display)
             return await _run_async(args, cfg, desktop=self)
         finally:
             args.capture.close()
@@ -252,11 +500,18 @@ def main():
 
             send({"type": "windows", "options": choices()})
             return 0
-        if sys.argv[1:] == ["--models"]:
-            defaults = [DEMO, load_config().provider, *DEFAULT_PING_MODELS.values()]
-            send({"type": "models", "options": list(dict.fromkeys(defaults))})
-            return 0
-        return asyncio.run(session(Desktop(send), sys.stdin.fileno()))
+        options = sys.argv[1:]
+        # Worker.cs pins cwd to the app root. Standalone invocations must
+        # never implicitly trust a .env in an arbitrary working directory.
+        config = nullcontext(DEMO)
+        if options[:1] == ["--project-env"]:
+            config = project_env(Path.cwd() / ".env")
+            options = options[1:]
+        with config as selected:
+            if options == ["--models"]:
+                send(model_catalog(selected))
+                return 0
+            return asyncio.run(session(Desktop(send), sys.stdin.fileno()))
     except Exception as exc:
         send({"type": "error", "text": redact(str(exc))[:1024]})
         return 1

@@ -31,8 +31,11 @@ class ExecResult:
 
 
 class Executor:
-    def __init__(self, backend, clock: SessionClock, killswitch: KillSwitch | None = None, live: bool = False):
+    def __init__(
+        self, backend, clock: SessionClock, killswitch: KillSwitch | None = None, live: bool = False, *, elements=None
+    ):
         self.backend = backend
+        self.elements = elements
         self.clock = clock
         self.killswitch = killswitch or KillSwitch()
         self.live = live
@@ -47,7 +50,14 @@ class Executor:
         res = ExecResult(cmd)
         if cmd.verb in ELEMENT_VERBS:
             # Only a client that sent the element table can act on its ids.
-            res.error = "element commands need a client with an element table"
+            if self.elements is None:
+                res.error = "element commands need a client with an element table"
+            elif self.killswitch.stopped:
+                res.error = "stopped by kill switch"
+            elif self.live:
+                res.error = await self.elements.execute(cmd)
+                res.injected = res.error is None
+            res.posted_t = self.clock.now()
             return res
         if cmd.verb == "open" and self.live:
             # Opening apps and folders is done by the Freefall app client.

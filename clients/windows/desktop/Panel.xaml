@@ -37,12 +37,19 @@
         <TextBlock Name="Shortcut" Text="Ctrl + Alt + Space" FontSize="12" Foreground="#737984" VerticalAlignment="Center" Margin="12,4,0,0"/>
       </DockPanel>
       <StackPanel Name="Editor">
-        <Border Background="#F4F5F8" CornerRadius="13" Padding="14,12" Margin="0,18,0,12">
+        <Border Name="Compose" Background="#F4F5F8" CornerRadius="13" Padding="14,12" Margin="0,18,0,12">
           <Grid>
             <TextBlock Name="Hint" Text="想让我在屏幕上做什么？" Foreground="#737984" FontSize="16" IsHitTestVisible="False"/>
             <TextBox Name="Task" Background="Transparent" BorderThickness="0" FontSize="16" TextWrapping="Wrap" MinLines="2" MaxLines="4" MaxLength="4096" VerticalScrollBarVisibility="Auto" AutomationProperties.Name="任务"/>
           </Grid>
         </Border>
+        <StackPanel Name="Streaming" Visibility="Collapsed" Margin="0,14,0,12">
+          <TextBlock Text="Live 实时模型" FontWeight="SemiBold"/>
+          <TextBox Name="LiveModel" Margin="0,8,0,4" Padding="8,6" MaxLength="160"
+                   AutomationProperties.Name="实时模型"/>
+          <TextBlock FontSize="12" Foreground="#5A606C" TextWrapping="Wrap"
+                     Text="指导模式下留空可使用本地听写。单窗口操作需要实时模型。密钥从 .env 加载。"/>
+        </StackPanel>
         <DockPanel>
           <Button DockPanel.Dock="Right" Name="Start" Background="#DE4619" Foreground="White" FontWeight="SemiBold" Content="开始预演  ↵" MinWidth="112"/>
           <Button Name="Mic" Content="听写" ToolTip="使用 Windows 本地语音识别，点击结束" Margin="0,0,8,0"/>
@@ -51,6 +58,9 @@
             <ComboBoxItem Content="控制 · 需授权"/>
             <ComboBoxItem Content="指导 · 只标注"/>
             <ComboBoxItem Content="后台 · 单窗口"/>
+            <ComboBoxItem Content="Live · 实时指导"/>
+            <ComboBoxItem Content="Live · 单窗口操作"/>
+            <ComboBoxItem Content="Live · 跨窗口协作"/>
           </ComboBox>
         </DockPanel>
         <DockPanel Margin="0,14,0,0">
@@ -61,13 +71,31 @@
         </DockPanel>
         <ProgressBar Name="Volume" Minimum="0" Maximum="100" Height="4" Margin="0,10,0,0"
                      Foreground="#FF6233" Background="#EDF0F5" BorderThickness="0" Visibility="Collapsed"/>
+        <TextBlock Name="Interim" Visibility="Collapsed" Foreground="#5A606C" FontSize="14"
+                   Margin="0,6,0,0" TextWrapping="Wrap" MaxHeight="48" TextTrimming="CharacterEllipsis"/>
         <DockPanel Name="Picker" Margin="0,10,0,0" Visibility="Collapsed">
           <Button Name="Reload" DockPanel.Dock="Right" Content="刷新" Padding="10,6" Margin="8,0,0,0"/>
           <ComboBox Name="Windows" MaxDropDownHeight="210" VerticalContentAlignment="Center"
                     AutomationProperties.Name="仅共享此窗口" TextSearch.TextPath="Content"/>
         </DockPanel>
+        <StackPanel Name="Collaboration" Visibility="Collapsed" Margin="0,10,0,0">
+          <TextBlock Name="PartnerHint" TextWrapping="Wrap" FontSize="13"/>
+          <ListBox Name="Partners" SelectionMode="Multiple" MaxHeight="110" Margin="0,6,0,4"
+                   AutomationProperties.Name="其他协作窗口" ScrollViewer.HorizontalScrollBarVisibility="Disabled"/>
+          <TextBlock Name="ScopeList" FontSize="12" TextWrapping="Wrap" Foreground="#5A606C"/>
+        </StackPanel>
         <ComboBox Name="Recent" Visibility="Collapsed" MaxDropDownHeight="140" Padding="6" Margin="0,0,0,12"
                   AutomationProperties.Name="最近的任务" ToolTip="仅保留本次打开期间最近的指令，选择后可编辑"/>
+        <DockPanel Margin="0,10,0,0">
+          <Button Name="NewChat" DockPanel.Dock="Right" Content="新对话" FontSize="12" Padding="12,6"/>
+          <CheckBox Name="Memory" Content="连续追问" FontSize="13" VerticalAlignment="Center"
+                    ToolTip="向同一模型发送当前模式和共享范围内最近 6 轮问答，30 分钟内有效。"/>
+        </DockPanel>
+        <Expander Name="Turns" Visibility="Collapsed" Margin="0,10,0,0" FontSize="13">
+          <TextBox Name="History" Margin="0,6,0,0" IsReadOnly="True" IsUndoEnabled="False" Padding="8"
+                   Background="#F4F5F8" BorderThickness="0" MaxHeight="160" TextWrapping="Wrap"
+                   VerticalScrollBarVisibility="Auto" AutomationProperties.Name="本次追问摘要"/>
+        </Expander>
         <Expander Header="模型和密钥" Margin="0,16,0,0" FontSize="13">
           <StackPanel Margin="0,8,0,2">
             <ComboBox Name="Provider" IsEditable="True" IsTextSearchEnabled="False" MaxDropDownHeight="180" Padding="7" AutomationProperties.Name="vendor:model"/>
@@ -82,6 +110,9 @@
         </Expander>
         <TextBlock Name="Disclosure" FontSize="12" Foreground="#5A606C" TextWrapping="Wrap" Margin="0,10,0,0"/>
       </StackPanel>
+      <TextBlock Name="OnAir" Foreground="#B82644" FontWeight="SemiBold" Margin="0,12,0,0"
+                 Text="● Live · 麦克风和屏幕共享中" Visibility="Collapsed"/>
+      <Button Name="StopJob" Visibility="Collapsed" Margin="0,8,0,0" Content="停止委派任务，保留 Live"/>
       <StackPanel Name="Consent" Visibility="Collapsed" Margin="0,15,0,0">
         <TextBlock FontSize="16" FontWeight="SemiBold" Text="允许这项操作吗？"/>
         <ScrollViewer MaxHeight="160" VerticalScrollBarVisibility="Auto" Margin="0,10">
@@ -95,9 +126,10 @@
       <Border CornerRadius="12" Background="#FFF3ED" Padding="13,11" Margin="0,15,0,0">
         <StackPanel>
           <TextBlock Name="Status" FontWeight="SemiBold" TextWrapping="Wrap" MaxHeight="60" Text="正在加载…"/>
-          <TextBox Name="Details" IsReadOnly="True" Foreground="#5A606C" Background="Transparent" BorderThickness="0" FontSize="13" TextWrapping="Wrap" MaxHeight="105" VerticalScrollBarVisibility="Auto" Visibility="Collapsed"/>
+          <TextBox Name="Details" IsReadOnly="True" Foreground="#5A606C" Background="Transparent" BorderThickness="0" FontSize="14" TextWrapping="Wrap" MaxHeight="190" VerticalScrollBarVisibility="Auto" Visibility="Collapsed"/>
         </StackPanel>
       </Border>
+      <Button Name="ClearInk" Content="清除屏幕标注" Margin="0,10,0,0" Visibility="Collapsed"/>
       <Button Name="Stop" Content="停止任务   ·   Esc × 2" Visibility="Collapsed" Background="#B82644" Foreground="White" Margin="0,12,0,0"/>
     </StackPanel>
     </ScrollViewer>

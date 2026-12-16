@@ -217,11 +217,63 @@ def test_openai_dispatches_only_completed_function_calls():
     asyncio.run(run())
 
 
-def test_qwen_dispatches_on_arguments_done():
+def test_qwen_dispatches_completed_arguments_only_after_commit():
     b = QwenOmniBackend(api_key="k")
     call = dict(type="response.function_call_arguments.done", call_id="c1", name="say", arguments='{"text":"hi"}')
-    b._ws = Mock(recv=AsyncMock(side_effect=[json.dumps(call)]))
-    assert asyncio.run(anext(b.events())) == LiveEvent("tool_call", call_id="c1", name="say", args={"text": "hi"})
+    done = dict(type="response.done", response=dict(status="completed"))
+    b._ws = Mock(recv=AsyncMock(side_effect=[json.dumps(call), json.dumps(done)]))
+
+    async def check():
+        events = b.events()
+        assert await anext(events) == LiveEvent("turn_complete")
+        assert await anext(events) == LiveEvent("tool_call", call_id="c1", name="say", args={"text": "hi"})
+
+    asyncio.run(check())
+
+
+def test_qwen_session_and_delta_events():
+    backend = QwenOmniBackend(api_key="test")
+    session = backend.session_update("guide", [])["session"]
+    assert session["input_audio_transcription"]["model"] == "qwen3-asr-flash-realtime"
+    for kind in ("response.text.delta", "response.audio_transcript.delta"):
+        backend._ws = Mock(recv=AsyncMock(return_value=json.dumps({"type": kind, "delta": "你好"})))
+        assert asyncio.run(anext(backend.events())) == LiveEvent("transcript_out", text="你好")
+
+
+def test_qwen_resends_static_screen_when_speech_starts():
+    from freefall.capture.ring import FrameRing
+    from freefall.clock import SessionClock
+
+    async def check():
+        ring = FrameRing()
+        image = BytesIO()
+        Image.new("RGB", (320, 240), "green").save(image, "JPEG")
+        frame = ring.push(Frame(image.getvalue(), 320, 240, 0))
+        backend = QwenOmniBackend(api_key="test")
+        sent = asyncio.Queue()
+
+        async def send(current, note):
+            sent.put_nowait(current)
+            return True
+
+        backend.send_frame = send
+        session = Mock(ring=ring, clock=SessionClock(), emit=AsyncMock())
+        agent = LiveAgent(session, backend, None, None)
+        agent.frame_gap = lambda: 0
+        task = asyncio.create_task(agent._frames())
+        try:
+            async with asyncio.timeout(2):
+                assert await sent.get() is frame
+                await agent._on_event(LiveEvent("activity", active=True))
+                assert await sent.get() is frame
+                await agent._on_event(LiveEvent("activity", active=False))
+                await asyncio.sleep(0)
+                assert sent.empty()
+        finally:
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+
+    asyncio.run(check())
 
 
 @pytest.mark.parametrize(("limit", "expected"), [(1, "FFFFF"), (2, "FCFFC"), (3, "FCCFC")])
@@ -1315,3 +1367,33 @@ def test_live_start_error_hides_proxy_passwords_with_slash_or_at(monkeypatch, ca
     for text in (shown, log):
         assert "InvalidProxy" in text and "127.0.0.1:9" in text
         assert "Pr0xy" not in text and "S3cret" not in text, text
+
+
+def test_qwen_holds_actions_until_response_completion_and_coalesces_replies():
+    async def check():
+        backend = QwenOmniBackend(api_key="test")
+        backend._send = AsyncMock()
+
+        def turn(status, *ids):
+            return [
+                dict(type="response.created", response=dict(status="in_progress")),
+                *(dict(type="response.function_call_arguments.done", call_id=cid, name="find", arguments="{}")
+                  for cid in ids),
+                dict(type="response.done", response=dict(status=status)),
+            ]
+
+        raw = [*turn("cancelled", "discard"), *turn("completed", "a", "b"), dict(type="error", error={"code": "end"})]
+        backend._ws = Mock(recv=AsyncMock(side_effect=[json.dumps(e) for e in raw]))
+        calls = []
+        async for event in backend.events():
+            if event.kind == "error":
+                break
+            if event.kind == "tool_call":
+                calls.append(event.call_id)
+                await backend.send_tool_result(event.call_id, event.name, {"ok": True})
+        assert calls == ["a", "b"]
+        assert [item.args[0]["type"] for item in backend._send.await_args_list] == [
+            "conversation.item.create", "conversation.item.create", "response.create",
+        ]
+
+    asyncio.run(check())

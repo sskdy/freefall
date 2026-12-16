@@ -225,6 +225,8 @@ def act_failed(status: str) -> bool:
 
 
 class LiveAgent:
+    audio_queue_blocks = 500
+
     def __init__(
         self,
         session,
@@ -265,16 +267,17 @@ class LiveAgent:
         self._answered: dict[str, dict] = {}
         self.repeated_calls = 0
         self.loops: list[asyncio.Task] = []
-        self.audio_q: asyncio.Queue[bytes | None] = asyncio.Queue(maxsize=500)
+        self.audio_q: asyncio.Queue[bytes | None] = asyncio.Queue(maxsize=self.audio_queue_blocks)
         self.act_lock = asyncio.Lock()
         self.last_act_t: float | None = None
         self.agent_text = ""
         self.user_text = ""
+        self.refresh_frame = False
         self.closed = False
 
     # ---------------------------------------------------------------- lifecycle
-    async def start(self) -> None:
-        await self.backend.connect(LIVE_PROMPT, TOOLS)
+    async def start(self, *, system=LIVE_PROMPT, tools=TOOLS) -> None:
+        await self.backend.connect(system, tools)
         self.metrics.started_t = self.s.clock.now()
         self.loops = [
             asyncio.create_task(self._events()),
@@ -324,7 +327,12 @@ class LiveAgent:
     def frame_gap(self) -> float:
         """Seconds between frames right now (see __init__)."""
         now = self.s.clock.now()
-        busy = now - self.last_voice_t < 1.0 or now - self.last_tool_t < self.busy_hold_s or bool(self.tasks)
+        busy = (
+            self.refresh_frame
+            or now - self.last_voice_t < 1.0
+            or now - self.last_tool_t < self.busy_hold_s
+            or bool(self.tasks)
+        )
         fast = 1.0 / max(0.05, self.backend.max_fps)
         return fast if busy else max(fast, self.idle_gap_s)
 
@@ -334,7 +342,12 @@ class LiveAgent:
         ring = self.s.ring
         last_seq, last_sent, prev = 0, -1e9, None
         while True:
-            f = await ring.wait_for(lambda f, after=last_seq: f.seq > after, timeout=5)
+            if ring is not self.s.ring:
+                ring = self.s.ring
+                last_seq, prev = 0, None
+            f = await ring.wait_for(lambda f, after=last_seq: f.seq > after or self.refresh_frame, timeout=5)
+            if ring is not self.s.ring:
+                continue
             if f is None:
                 f = ring.newest()
                 idle = getattr(self.backend, "idle_s", 0.0)
@@ -344,6 +357,8 @@ class LiveAgent:
             # Wait out the gap, but wake early when the user starts talking.
             while (wait := self.frame_gap() - (time.monotonic() - last_sent)) > 0:
                 await asyncio.sleep(min(wait, 0.1))
+            if ring is not self.s.ring:
+                continue
             f = ring.newest()
             last_seq = f.seq
             try:
@@ -351,7 +366,8 @@ class LiveAgent:
                     img = im.convert("RGB")
             except Exception:
                 continue
-            frac, box = diff_box(prev, img)
+            frac, box = diff_box(None if self.refresh_frame else prev, img)
+            self.refresh_frame = False
             if box is None:
                 self.metrics.frames_skipped += 1
                 continue
@@ -437,6 +453,11 @@ class LiveAgent:
             self.trace.append({"t": round(s.clock.now(), 3), "vad": "start" if ev.active else "end"})
             if ev.active:
                 self.user_text = ""
+                # Some providers commit images with each audio turn. Wake the
+                # paced frame sender even when the user looks at a static UI.
+                if getattr(self.backend, "frame_per_utterance", False):
+                    self.refresh_frame = True
+                    s.ring.notify()
             await s.emit("live.activity", who="user", active=ev.active)
         elif ev.kind == "interrupted":
             # Discard the partial reply before either turn_complete or the next reply arrives.

@@ -14,6 +14,7 @@ namespace Freefall
         readonly Process child = new Process();
         readonly JavaScriptSerializer json = new JavaScriptSerializer();
         StreamWriter pipe;
+        readonly System.Threading.SemaphoreSlim writing = new System.Threading.SemaphoreSlim(1);
         public bool Submitted { get; private set; }
 
         public enum Request { Session, Models, Windows }
@@ -27,6 +28,7 @@ namespace Freefall
             if (!File.Exists(python))
                 throw new FileNotFoundException("找不到 Freefall 的 Python 环境，请先按 Windows 说明构建。");
             string option = request == Request.Models ? " --models" : request == Request.Windows ? " --windows" : "";
+            if (request != Request.Windows) option = " --project-env" + option;
             child.StartInfo = new ProcessStartInfo(python, "-I -B -X utf8 -m freefall.desktop" + option) {
                 UseShellExecute = false, CreateNoWindow = true, WorkingDirectory = root,
                 RedirectStandardInput = true, RedirectStandardOutput = true,
@@ -46,16 +48,29 @@ namespace Freefall
             Submitted = true;
         }
 
-        public void Send(object data)
+        public async void Send(object data)
         {
-            pipe.WriteLine(json.Serialize(data));
+            try { await Reply(data); }
+            catch (IOException) { }
+            catch (ObjectDisposedException) { }
         }
 
-        public async Task<int> Read(Action<Dictionary<string, object>> handle)
+        public async Task Reply(object data)
+        {
+            await writing.WaitAsync();
+            try { await pipe.WriteLineAsync(json.Serialize(data)); }
+            finally { writing.Release(); }
+        }
+
+        public async Task<int> Read(Action<Dictionary<string, object>> handle,
+                                    Func<Dictionary<string, object>, Task> automation = null)
         {
             string line;
-            while ((line = await child.StandardOutput.ReadLineAsync()) != null)
-                handle(json.Deserialize<Dictionary<string, object>>(line));
+            while ((line = await child.StandardOutput.ReadLineAsync()) != null) {
+                var msg = json.Deserialize<Dictionary<string, object>>(line);
+                if (automation != null && (string)msg["type"] == "uia") await automation(msg);
+                else handle(msg);
+            }
             await Task.Run(() => child.WaitForExit());
             return child.ExitCode;
         }

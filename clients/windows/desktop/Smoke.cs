@@ -1,0 +1,70 @@
+using System;
+using System.Collections;
+using System.Collections.Generic;
+using System.Web.Script.Serialization;
+
+namespace Freefall
+{
+    static class Smoke
+    {
+        static void CheckHistory()
+        {
+            var json = new JavaScriptSerializer();
+            var payload = new { scope = "test", as_of = 100, ttl = 30, rows = new[] {
+                new object[] { 69, "expired", "old" }, new object[] { 95, "question", "answer" }
+            }};
+            var packet = json.Deserialize<Dictionary<string, object>>(json.Serialize(payload));
+            var turns = new FollowUps(packet, 2);
+            if (turns.Request(0) != null || turns.Request(2) == null || turns.Count != 1 ||
+                !turns.Summary().Contains("answer") || turns.Summary().Contains("expired"))
+                throw new InvalidOperationException("Follow-up filtering failed");
+        }
+
+        public static void Check(Ink ink, System.Drawing.Rectangle monitor)
+        {
+            CheckHistory();
+            var bounds = new ArrayList { monitor.Left, monitor.Top, monitor.Width, monitor.Height };
+            int x = monitor.Width / 2, y = monitor.Height / 2;
+            var origin = new ArrayList { x, y };
+            var area = new ArrayList { x, y, 50, 50 };
+            var step = new Dictionary<string, object> {
+                { "id", "nav" }, { "n", 1 }, { "label", "打开设置" }, { "keep", true }, { "color", "#ff6233aa" }
+            };
+            ink.Clear();
+            ink.Draw("box", bounds, area, null, "moving");
+            var offsets = new Dictionary<string, object> { { "moving", new ArrayList { 100, 0 } } };
+            ink.Follow(offsets, bounds);
+            ink.Draw("erase", bounds, area);
+            if (ink.Count != 1) throw new InvalidOperationException("Mark stayed at stale coordinates");
+            ink.Draw("erase", bounds, new ArrayList { x+100, y, 50, 50 });
+            if (ink.Count != 0) throw new InvalidOperationException("Mark did not follow control");
+            ink.Draw("box", bounds, area, step, "removed");
+            ink.Follow(offsets, bounds);
+            if (ink.Count != 0) throw new InvalidOperationException("Removed control still marked");
+            ink.Draw("step", bounds, origin, step);
+            ink.Draw("box", bounds, area, step);
+            if (ink.Count != 1 || !ink.Kept) throw new InvalidOperationException("Replacement failed");
+            ink.Draw("ellipse", bounds, new ArrayList { 0, 0, 25, 25 });
+            ink.Draw("erase", bounds, area);
+            if (ink.Count != 1 || ink.Kept) throw new InvalidOperationException("Area erase failed");
+            ink.Draw("step", bounds, origin, step);
+            ink.Draw("erase", bounds, new ArrayList(), new Dictionary<string, object> { { "id", "nav" } });
+            if (ink.Count != 1 || ink.Kept) throw new InvalidOperationException("Named erase failed");
+            ink.Draw("answer", bounds, origin, new Dictionary<string, object> { { "text", new string('字', 3000) } });
+            ink.Draw("clear", bounds, new ArrayList());
+            if (ink.Visible || ink.Count != 0) throw new InvalidOperationException("Clear failed");
+            ink.Draw("answer", bounds, new ArrayList(),
+                     new Dictionary<string, object> { { "text", "## 离线演示\n- 标注与步骤\n~~~\nFreefall\n~~~" } });
+            ink.Draw("step", bounds, new ArrayList { x + 80, y }, step);
+            int offset = 80;
+            foreach (string shape in new[] { "pen", "marker", "stroke" }) {
+                ink.Draw(shape, bounds, new ArrayList { x - 90, y + offset, x, y + offset + 12, x + 90, y + offset },
+                    new Dictionary<string, object> { { "speed", 500 } });
+                offset += 32;
+            }
+            ink.Draw("circle", bounds, new ArrayList { x, y, 48, 48 });
+            ink.Draw("arrow", bounds, new ArrayList { x - 120, y - 120, x - 36, y - 36 });
+            ink.Draw("highlight", bounds, new ArrayList { x - 68, y - 68, 136, 136 });
+        }
+    }
+}

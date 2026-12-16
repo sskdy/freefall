@@ -50,6 +50,8 @@ class OpenAIRealtimeBackend:
     keep_images = 2
     vendor = "openai"
     function_call_event = "response.output_item.done"
+    transcript_events = ("response.output_text.delta", "response.output_audio_transcript.delta")
+    audio_event = "response.output_audio.delta"
 
     def __init__(
         self,
@@ -176,27 +178,32 @@ class OpenAIRealtimeBackend:
         )
         await self._send({"type": "response.create"})
 
-    async def send_tool_result(self, call_id: str, name: str, result: dict) -> None:
+    async def _post_tool_output(self, call_id: str, result: dict) -> None:
         await self._send(
             {
                 "type": "conversation.item.create",
                 "item": {"type": "function_call_output", "call_id": call_id, "output": json.dumps(result)},
             }
         )
+
+    async def send_tool_result(self, call_id: str, name: str, result: dict) -> None:
+        await self._post_tool_output(call_id, result)
         await self._send({"type": "response.create"})
 
-    async def events(self) -> AsyncIterator[LiveEvent]:
+    async def _wire_events(self) -> AsyncIterator[dict]:
         while True:
             try:
-                ev = json.loads(await self._ws.recv())
+                yield json.loads(await self._ws.recv())
             except ConnectionClosed as exc:
-                yield LiveEvent("error", text=f"closed ({exc.code})")
-                yield LiveEvent("closed")
+                yield {"type": "error", "error": {"message": f"closed ({exc.code})"}}
                 return
+
+    async def events(self) -> AsyncIterator[LiveEvent]:
+        async for ev in self._wire_events():
             kind = ev.get("type", "")
-            if kind in ("response.output_text.delta", "response.output_audio_transcript.delta"):
+            if kind in self.transcript_events:
                 yield LiveEvent("transcript_out", text=ev.get("delta", ""))
-            elif kind == "response.output_audio.delta":
+            elif kind == self.audio_event:
                 yield LiveEvent("audio_out", audio=base64.b64decode(ev.get("delta", "")))
             elif kind == "conversation.item.input_audio_transcription.delta":
                 yield LiveEvent("transcript_in", text=ev.get("delta", ""))
@@ -227,6 +234,7 @@ class OpenAIRealtimeBackend:
             elif kind == "error":
                 err = ev.get("error") or {}
                 yield LiveEvent("error", text=str(err.get("code") or err.get("message") or "error"))
+        yield LiveEvent("closed")
 
     async def close(self) -> None:
         cm, self._cm, self._ws = self._cm, None, None

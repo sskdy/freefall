@@ -16,6 +16,7 @@ namespace Freefall
         int generation;
         bool stopping, released;
         public event Action<int> Level;
+        public event Action<string> Preview;
         public bool Active { get { return starting || engine != null; } }
 
         public Dictation()
@@ -38,7 +39,8 @@ namespace Freefall
             catch { speech.Dispose(); throw; }
         }
 
-        public async Task Listen(Action<string> append, Action<string, bool> done, Func<bool> stillHeld)
+        public async Task Listen(VoiceRequest request, Action<string> append, Action<string, bool> done,
+                                 Func<bool> stillHeld, bool continuous = false)
         {
             if (Active) return;
             int ticket = ++generation;
@@ -58,17 +60,31 @@ namespace Freefall
                 source.AudioLevelUpdated += (s, e) => dispatcher.BeginInvoke(new Action(() => {
                     if (source == engine && Level != null) Level(e.AudioLevel);
                 }));
+                source.SpeechHypothesized += (s, e) => dispatcher.BeginInvoke(new Action(() => {
+                    if (source != engine) return;
+                    request.Preview = e.Result.Text;
+                    if (Preview != null) Preview(request.Preview);
+                }));
+                source.SpeechRecognitionRejected += (s, e) => dispatcher.BeginInvoke(new Action(() => {
+                    if (source != engine) return;
+                    request.Reject();
+                    if (Preview != null) Preview("有一段没听清，请在结束后核对");
+                }));
                 source.SpeechRecognized += (s, e) => dispatcher.BeginInvoke(new Action(() => {
-                    if (source == engine) append(e.Result.Text);
+                    if (source != engine) return;
+                    if (!continuous) request.Append(e.Result.Text);
+                    if (Preview != null) Preview(null);
+                    append(e.Result.Text);
                 }));
                 source.RecognizeCompleted += (s, e) => dispatcher.BeginInvoke(new Action(() => {
                     if (source != engine) return;
                     bool submit = released && !e.Cancelled && e.Error == null;
                     Dispose();
-                    done(e.Error == null ? "听写结束，请核对文字" : e.Error.Message, submit);
+                    done(e.Error != null ? e.Error.Message : request.Incomplete ?
+                        "部分语音未识别，请核对后手动发送" : "听写结束，请核对文字", submit);
                 }));
                 source.RecognizeAsync(RecognizeMode.Multiple);
-                limit.Start();
+                if (!continuous) limit.Start(); // Live is bounded by the worker's session deadline.
             }
             catch (Exception e) {
                 if (ticket == generation) { Dispose(); done(e.Message, false); }
@@ -91,6 +107,7 @@ namespace Freefall
             ++generation;
             starting = stopping = released = false;
             limit.Stop();
+            if (Preview != null) Preview(null);
             var old = engine;
             engine = null;
             if (old != null) old.Dispose();
