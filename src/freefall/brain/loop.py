@@ -254,8 +254,10 @@ class Brain:
         elements=None,
         app_notes=None,
         on_action: Callable[[ExecResult, Frame], None] | None = None,
+        on_confirm: Callable[[Command, Frame], None] | None = None,
     ):
         self.on_action = on_action
+        self.on_confirm = on_confirm
         self.provider = provider
         # The user's per-app notes (app_notes.AppNotes); None = none sent.
         self.app_notes = app_notes
@@ -857,7 +859,7 @@ class Brain:
         self._log("stop_skipped", line=cmd.raw)
         self._finish_timing(timing)
 
-    async def _finalize(self, cmd: Command, assessed: Verdict) -> Verdict:
+    async def _finalize(self, cmd: Command, assessed: Verdict, frame: Frame | None = None) -> Verdict:
         """gate.finalize. In the CLI the user answers a confirmation at the
         terminal, and the input monitor sees those keys: while the prompt is
         open they are the answer, not a takeover (`interrupt`)."""
@@ -869,6 +871,8 @@ class Brain:
             self._answering = True
             self._asked_t = time.monotonic()
             try:
+                if self.on_confirm and frame is not None:
+                    self.on_confirm(c, frame)
                 return await confirm(c, v)
             finally:
                 self._answering = False
@@ -967,7 +971,7 @@ class Brain:
                 f"{cmd.as_written} refused: move the pointer to the start point first (move X Y), then hold mouse."
             )
         else:
-            verdict = await self._finalize(cmd, await assessment)
+            verdict = await self._finalize(cmd, await assessment, frame)
         timing.extra["verdict"] = verdict.action
         if verdict.fast:
             timing.extra["risk_backend"] = verdict.backend
@@ -1014,7 +1018,7 @@ class Brain:
             self._log("fast_path_fallback", line=cmd.raw)
             context = f"Task: {self.task}\nRecent: {'; '.join(self.confirmed[-4:])}"
             again = await self.gate.assess(cmd, frame, context, allow_fast=False, **(plan or {}))
-            verdict = await self._finalize(cmd, again)
+            verdict = await self._finalize(cmd, again, frame)
             timing.extra["verdict"] = verdict.action
             timing.extra["risk_backend"] = verdict.backend
             if verdict.risk is not None:

@@ -1,0 +1,210 @@
+"""The scope is an OS identity, never a title or a foreground fallback."""
+
+import asyncio
+import json
+import os
+import subprocess
+import sys
+import threading
+from contextlib import contextmanager
+from dataclasses import asdict, replace
+from queue import Queue
+
+import pytest
+
+from freefall.act.events import OSEvent
+from freefall.act.executor import Executor
+from freefall.clock import SessionClock
+from freefall.commands import Command
+from freefall.desktop import prepare
+from freefall.types import Frame
+from freefall.window_session import BackgroundInput, WindowId, WindowTarget
+
+IDENTITY = {"hwnd": 9001, "pid": 23, "thread": 18, "started": 987654321}
+REQUEST = {"provider": "ollama:vision", "text": "请填写", "window": IDENTITY, "background": True}
+desktop_only = pytest.mark.skipif(
+    sys.platform != "win32" or os.getenv("FREEFALL_WINDOWS_E2E") != "1",
+    reason="requires an interactive Windows desktop and FREEFALL_WINDOWS_E2E=1",
+)
+
+
+@pytest.mark.parametrize(
+    "overrides",
+    [
+        {"window": None},
+        {"window": None, "private": True, "background": False},
+        {"private": False},
+        {"window": {}},
+        {"window": {**IDENTITY, "pid": False}},
+        {"window": {**IDENTITY, "hwnd": 0}},
+        {"window": {**IDENTITY, "started": "987654321"}},
+        {"background": "true"},
+        {"guide": True},
+        {"live": True},
+        {"provider": "fake:demo"},
+        {"background": False, "live": True},
+    ],
+)
+def test_scope_and_mode_must_be_unambiguous(overrides):
+    with pytest.raises(ValueError):
+        prepare({**REQUEST, **overrides})
+
+
+def test_background_is_live_only_inside_one_window():
+    args, cfg = prepare(REQUEST)
+    assert args.live and args.background and cfg.confirmations and not cfg.dry_run
+    assert args.window == WindowId(**IDENTITY)
+    args, cfg = prepare({**REQUEST, "background": False, "guide": True})
+    assert not args.live and args.guide and cfg.dry_run
+
+
+@pytest.mark.parametrize("change", ["started", "thread", "pid", "hwnd", "bounds"])
+def test_window_replacement_or_movement_invalidates_target(change):
+    identity = WindowId(**IDENTITY)
+    bounds = (-1200, 10, -200, 610)
+    target = WindowTarget(identity, bounds)
+    target.verify(identity, bounds)
+    assert target.display.width_pt == 1000 and target.display.x == -1200
+    with pytest.raises(RuntimeError):
+        if change == "bounds":
+            target.verify(identity, (-1199, 10, -199, 610))
+        else:
+            target.verify(replace(identity, **{change: IDENTITY[change] + 1}), bounds)
+
+
+def test_unsupported_batch_posts_nothing():
+    backend = BackgroundInput(None)
+    recorded = []
+    backend.post = recorded.append
+    executor = Executor(backend, SessionClock(), live=True)
+    result = asyncio.run(executor.execute(Command("press", {"keys": ["control", "a"]}, "press control+a"), None))
+    assert result.error and not recorded
+    frame = Frame(b"", 200, 100, 0)
+    double = Command("double", {"x": 10, "y": 10}, "double 10 10")
+    result = asyncio.run(executor.execute(double, frame))
+    assert result.error and not recorded
+    with pytest.raises(ValueError):
+        backend.validate([OSEvent("mouse_move", 0, 0), OSEvent("mouse_down"), OSEvent("mouse_drag")])
+
+
+@desktop_only
+def test_window_frame_is_private_even_when_covered():
+    import win32con as c
+    import win32gui as gui
+
+    from freefall.capture.window_win import WindowCapture
+    from freefall.window_session import bind
+
+    with fixture_windows() as (target, cover, edit, button):
+        bound = bind(target)
+        capture = WindowCapture(bound)
+        try:
+            frame = capture.grab(bound.display, 640)
+            assert frame.getpixel((25, 25)) == (255, 255, 255)
+            assert bound.identity.hwnd != cover
+            assert gui.WindowFromPoint((int(bound.display.x) + 25, int(bound.display.y) + 25)) == cover
+            backend = BackgroundInput(bound)
+            x, y = bound.display.x + 30, bound.display.y + 70
+            foreground = gui.GetForegroundWindow()
+            backend.post(OSEvent("mouse_down", x, y))
+            backend.post(OSEvent("mouse_up", x, y))
+            backend.post(OSEvent("unicode", text="测试 123"))
+            # Synchronize with the fixture's own message loop.
+            for _ in range(50):
+                if gui.GetWindowText(edit) == "测试 123":
+                    break
+                threading.Event().wait(0.01)
+            assert gui.GetWindowText(edit) == "测试 123"
+            assert gui.GetWindowText(cover) == "cover"
+            assert gui.GetForegroundWindow() == foreground
+            for kind in ["mouse_down", "mouse_up"]:
+                backend.post(OSEvent(kind, x, bound.display.y + 110))
+            for _ in range(50):
+                if gui.SendMessage(button, c.BM_GETCHECK, 0, 0):
+                    break
+                threading.Event().wait(0.01)
+            assert gui.SendMessage(button, c.BM_GETCHECK, 0, 0)
+            assert gui.GetForegroundWindow() == foreground
+            with pytest.raises(RuntimeError):
+                backend.post(OSEvent("unicode", text="no selected text field"))
+            with pytest.raises(RuntimeError):
+                backend.post(OSEvent("mouse_down", bound.display.x - 1, y))
+            gui.ShowWindow(target.hwnd, 0)
+            with pytest.raises(RuntimeError):
+                capture.grab(bound.display, 640)
+        finally:
+            capture.close()
+
+
+@contextmanager
+def fixture_windows():
+    import win32con as c
+    import win32gui as gui
+
+    from freefall._win32 import ensure_dpi_aware
+    from freefall.window_session import identity
+
+    ensure_dpi_aware()
+    ready = Queue()
+    stop = threading.Event()
+
+    def run():
+        windows = []
+        try:
+            for name, style in [("target", c.SS_WHITERECT), ("cover", c.SS_BLACKRECT)]:
+                h = gui.CreateWindowEx(
+                    c.WS_EX_TOOLWINDOW, "STATIC", name, c.WS_POPUP | style, 40, 40, 280, 150, 0, 0, 0, None
+                )
+                windows.append(h)
+                gui.ShowWindow(h, c.SW_SHOWNOACTIVATE)
+            target, cover = windows
+            edit = gui.CreateWindowEx(0, "EDIT", "", c.WS_CHILD | c.WS_VISIBLE, 10, 50, 220, 40, target, 0, 0, None)
+            style = c.WS_CHILD | c.WS_VISIBLE | c.BS_AUTOCHECKBOX
+            button = gui.CreateWindowEx(0, "BUTTON", "Check", style, 10, 100, 120, 35, target, 0, 0, None)
+            gui.SetWindowPos(cover, c.HWND_TOPMOST, 40, 40, 280, 150, c.SWP_NOACTIVATE)
+            ready.put((identity(target), cover, edit, button))
+            while not stop.wait(0.005):
+                gui.PumpWaitingMessages()
+        except Exception as exc:
+            ready.put(exc)
+        finally:
+            for h in reversed(windows):
+                gui.DestroyWindow(h)
+
+    thread = threading.Thread(target=run, daemon=True)
+    thread.start()
+    try:
+        handles = ready.get(timeout=5)
+        if isinstance(handles, Exception):
+            raise handles
+        yield handles
+    finally:
+        stop.set()
+        thread.join(timeout=2)
+
+
+@desktop_only
+def test_private_preview_worker(monkeypatch, tmp_path):
+    monkeypatch.setenv("FREEFALL_DATA_DIR", str(tmp_path))
+    with fixture_windows() as (target, *_):
+        request = {"provider": "fake:demo", "text": "示例", "private": True, "window": asdict(target)}
+        with subprocess.Popen(
+            [sys.executable, "-I", "-B", "-X", "utf8", "-m", "freefall.desktop"],
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+        ) as child:
+            try:
+                child.stdin.write(json.dumps(request).encode() + b"\n")
+                child.stdin.flush()
+                code = child.wait(timeout=12)
+                events = [json.loads(line) for line in child.stdout]
+                assert code == 0, events[-3:]
+                assert events[-1]["type"] == "result"
+                from freefall.window_session import window_bounds
+
+                x, y, right, bottom = window_bounds(target.hwnd)
+                points = [e["point"] for e in events if e.get("point")]
+                assert points and all(x <= px < right and y <= py < bottom for px, py in points)
+            finally:
+                if child.poll() is None:
+                    child.kill()

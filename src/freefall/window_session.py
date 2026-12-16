@@ -1,0 +1,251 @@
+"""Bind private capture and background input to the same Windows window.
+
+Only the picker returns captions. They never enter a model request.
+"""
+
+from __future__ import annotations
+
+import os
+from dataclasses import asdict, dataclass, fields
+
+from .act.keys import MODIFIERS
+from .types import DisplayGeometry
+
+# Bound synchronous control queries so one unresponsive window cannot
+# indefinitely block the planner or Esc handler.
+CONTROL_TIMEOUT_MS = 150
+
+
+@dataclass(frozen=True)
+class WindowId:
+    hwnd: int
+    pid: int
+    thread: int
+    started: int
+
+    @classmethod
+    def parse(cls, raw):
+        if not isinstance(raw, dict) or set(raw) != {f.name for f in fields(cls)}:
+            raise ValueError("请选择要共享的窗口")
+        if any(type(v) is not int or not 0 < v < 2**63 for v in raw.values()):
+            raise ValueError("无效的窗口标识")
+        return cls(**raw)
+
+
+@dataclass(frozen=True)
+class WindowTarget:
+    identity: WindowId
+    bounds: tuple[int, int, int, int]
+
+    def verify(self, current, bounds):
+        if self.identity != current or self.bounds != bounds:
+            raise RuntimeError("窗口已变化，请重新选择窗口")
+
+    @property
+    def display(self):
+        x, y, right, bottom = self.bounds
+        return DisplayGeometry(self.identity.hwnd, x, y, right - x, bottom - y, 1.0)
+
+    def check(self):
+        h = self.identity.hwnd
+        self.verify(identity(h), window_bounds(h))
+        return h
+
+
+def identity(hwnd):
+    import win32api
+    import win32con
+    import win32process
+
+    thread, pid = win32process.GetWindowThreadProcessId(hwnd)
+    process = win32api.OpenProcess(win32con.PROCESS_QUERY_LIMITED_INFORMATION, False, pid)
+    try:
+        created = win32process.GetProcessTimes(process)["CreationTime"]
+        return WindowId(hwnd, pid, thread, round(created.timestamp() * 1000))
+    finally:
+        process.Close()
+
+
+def window_bounds(hwnd):
+    import win32con as c
+    import win32gui as gui
+
+    if not gui.IsWindowVisible(hwnd) or gui.IsIconic(hwnd) or gui.GetAncestor(hwnd, c.GA_ROOT) != hwnd:
+        raise RuntimeError("请保持共享窗口可见且未最小化")
+    left, top, right, bottom = gui.GetWindowRect(hwnd)
+    width, height = right - left, bottom - top
+    # Two 32-bit surfaces plus a conversion buffer, budgeted for one 5K window.
+    if min(width, height) <= 0 or width * height > 5120 * 2880:
+        raise RuntimeError("窗口尺寸无效或过大，请调整窗口大小")
+    return left, top, right, bottom
+
+
+def bind(selected):
+    from ._win32 import ensure_dpi_aware
+
+    ensure_dpi_aware()
+    target = WindowTarget(selected, window_bounds(selected.hwnd))
+    target.check()
+    return target
+
+
+def choices():
+    import win32con as c
+    import win32gui as gui
+    import pywintypes
+
+    from ._win32 import ensure_dpi_aware
+
+    ensure_dpi_aware()
+    windows = []
+    excluded = {os.getpid(), os.getppid()}
+
+    def visit(hwnd, _):
+        try:
+            if gui.GetWindowLong(hwnd, c.GWL_EXSTYLE) & c.WS_EX_TOOLWINDOW:
+                return
+            window_bounds(hwnd)
+            title = gui.GetWindowText(hwnd)
+            if title:
+                item = identity(hwnd)
+                if item.pid not in excluded:
+                    windows.append({"title": title[:160], "window": asdict(item)})
+        except (pywintypes.error, RuntimeError, OSError):
+            # Top-level windows can disappear during enumeration.
+            return
+
+    gui.EnumWindows(visit, None)
+    return windows
+
+
+class BackgroundInput:
+    """Targeted window messages. No SendInput, clipboard or foreground fallback."""
+
+    def __init__(self, target):
+        self.target = target
+        self.selected = None
+        self.pressed = None
+
+    def validate(self, events):
+        from .act.windows import VK_NAMES
+
+        for e in events:
+            if e.flags or e.key in MODIFIERS or e.kind == "mouse_drag":
+                raise ValueError("后台模式不支持组合键或拖动")
+            if e.kind in {"key_down", "key_up"} and e.key not in VK_NAMES:
+                raise ValueError("此按键无法在后台发送")
+            if e.kind in {"mouse_down", "mouse_up"} and (e.x is None or e.y is None):
+                raise ValueError("后台点击需要明确的目标位置")
+            if e.kind in {"mouse_down", "mouse_up"} and (e.button != "left" or e.click_state != 1):
+                raise ValueError("后台模式仅支持单击")
+
+    def _check_child(self, root, hwnd):
+        import win32gui as gui
+        import win32process
+
+        if not hwnd or (root != hwnd and not gui.IsChild(root, hwnd)):
+            raise RuntimeError("输入目标不在共享窗口内")
+        if win32process.GetWindowThreadProcessId(hwnd)[1] != self.target.identity.pid:
+            raise RuntimeError("子窗口属于其他进程")
+        if not gui.IsWindowVisible(hwnd) or not gui.IsWindowEnabled(hwnd):
+            raise RuntimeError("目标控件不可用")
+
+    def _hit(self, root, point):
+        import win32con as c
+        import win32gui as gui
+
+        hwnd = root
+        while True:
+            self._check_child(root, hwnd)
+            x, y = gui.ScreenToClient(hwnd, point)
+            _, _, w, h = gui.GetClientRect(hwnd)
+            if not (0 <= x < w and 0 <= y < h):
+                raise RuntimeError("后台输入仅限窗口客户区")
+            child = gui.ChildWindowFromPointEx(hwnd, (x, y), c.CWP_SKIPINVISIBLE | c.CWP_SKIPTRANSPARENT)
+            if not child or child == hwnd:
+                return hwnd, (x, y)
+            hwnd = child
+
+    def _button(self, root, hwnd):
+        import win32api
+        import win32con as c
+        import win32gui as gui
+
+        # BM_CLICK generates WM_LBUTTONDOWN and steals focus too. Deliver the
+        # Win32 notification to the verified parent, including auto-check state.
+        parent = gui.GetParent(hwnd)
+        self._check_child(root, parent)
+        button_type_mask = 0xF  # BS_TYPEMASK
+        kind = gui.GetWindowLong(hwnd, c.GWL_STYLE) & button_type_mask
+        if kind in (c.BS_AUTOCHECKBOX, c.BS_AUTO3STATE):
+            _, state = gui.SendMessageTimeout(hwnd, c.BM_GETCHECK, 0, 0, c.SMTO_ABORTIFHUNG, CONTROL_TIMEOUT_MS)
+            states = 3 if kind == c.BS_AUTO3STATE else 2
+            gui.SendMessageTimeout(
+                hwnd, c.BM_SETCHECK, (state + 1) % states, 0, c.SMTO_ABORTIFHUNG, CONTROL_TIMEOUT_MS
+            )
+        elif kind not in (c.BS_PUSHBUTTON, c.BS_DEFPUSHBUTTON, c.BS_CHECKBOX):
+            raise RuntimeError("此按钮类型不支持无焦点操作")
+        command = win32api.MAKELONG(gui.GetDlgCtrlID(hwnd), c.BN_CLICKED)
+        gui.PostMessage(parent, c.WM_COMMAND, command, hwnd)
+
+    def post(self, event):
+        import win32api
+        import win32con as c
+        import win32gui as gui
+
+        from .act.windows import VK_NAMES, WHEEL_DELTA
+
+        root = self.target.check()
+        if event.kind == "mouse_move":
+            return  # movement only positions the companion
+        if event.kind in {"mouse_down", "mouse_up", "scroll"}:
+            point = int(event.x), int(event.y)
+            hwnd, local = self._hit(root, point)
+            if event.kind == "scroll":
+                # WM_MOUSEHWHEEL is missing from the pinned win32con.
+                for msg, delta in [(c.WM_MOUSEWHEEL, event.dy), (0x020E, -event.dx)]:
+                    if delta:
+                        gui.PostMessage(hwnd, msg, win32api.MAKELONG(0, delta * WHEEL_DELTA), win32api.MAKELONG(*point))
+                return
+            if event.kind == "mouse_down":
+                self.selected = None
+                self.pressed = hwnd
+            else:
+                if self.pressed != hwnd:
+                    raise RuntimeError("点击期间控件已变化")
+                self.pressed = None
+                # WM_LBUTTONDOWN can activate the application. Use only
+                # control contracts with explicit, non-pointer semantics.
+                control = gui.GetClassName(hwnd).lower()
+                if control == "edit":
+                    _, pos = gui.SendMessageTimeout(
+                        hwnd, c.EM_CHARFROMPOS, 0, win32api.MAKELONG(*local), c.SMTO_ABORTIFHUNG, CONTROL_TIMEOUT_MS
+                    )
+                    caret = win32api.LOWORD(pos)
+                    gui.PostMessage(hwnd, c.EM_SETSEL, caret, caret)
+                    self.selected = hwnd
+                elif control == "button":
+                    self._button(root, hwnd)
+                else:
+                    raise RuntimeError("此控件不支持后台点击，已停止")
+            return
+
+        # Never guess where text goes. Only address a previously clicked,
+        # writable standard Win32 Edit, where ES_PASSWORD has defined meaning.
+        hwnd = self.selected
+        self._check_child(root, hwnd)
+        protected = gui.GetWindowLong(hwnd, c.GWL_STYLE) & (c.ES_PASSWORD | c.ES_READONLY)
+        if gui.GetClassName(hwnd).lower() != "edit" or protected:
+            raise RuntimeError("后台键盘输入需要先点击可编辑的普通 Windows 文本框")
+        if event.kind == "unicode":
+            data = event.text.encode("utf-16-le")
+            for i in range(0, len(data), 2):
+                gui.PostMessage(hwnd, c.WM_CHAR, int.from_bytes(data[i : i + 2], "little"), 1)
+        elif event.kind in {"key_down", "key_up"}:
+            up = event.kind == "key_up"
+            vk = VK_NAMES[event.key]
+            scan = win32api.MapVirtualKey(vk, 0)
+            flags = 1 | (scan << 16) | ((3 << 30) if up else 0)
+            gui.PostMessage(hwnd, c.WM_KEYUP if up else c.WM_KEYDOWN, vk, flags)
+        else:
+            raise ValueError("Unsupported background event")

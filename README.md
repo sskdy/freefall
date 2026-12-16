@@ -25,8 +25,10 @@ Freefall is a voice and screen agent for macOS that works with any model: OpenAI
 macOS 14 or later. Windows and Linux are in preview: a Windows MSI (not signed yet) and a Linux AppImage are on the [releases page](https://github.com/walidboulanouar/freefall/releases).
 
 On Windows, the [desktop preview in this checkout](clients/windows/README.md#desktop-preview)
-adds a tray app, local dictation, a floating pointer, screen annotations and
-per-task consent. Build it with PowerShell and the project Python environment.
+adds a tray app, push-to-talk dictation, local spoken replies, a floating
+pointer, screen annotations, private window capture and consent-based
+background control for standard Windows controls. Build it with PowerShell
+and the project Python environment.
 
 <p>
   <a href="https://github.com/walidboulanouar/freefall/releases/latest/download/Freefall-macOS.dmg"><img src="https://img.shields.io/badge/Download-Freefall%20for%20macOS-black?style=for-the-badge&logo=apple" alt="Download Freefall for macOS (DMG)"></a>

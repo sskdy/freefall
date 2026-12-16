@@ -21,24 +21,49 @@ at the repository root. The MSI build stages the same app under `bin` and
 provides its own Python runtime.
 
 - Use **Ctrl+Alt+Space** or the tray icon to open the panel. The minus button
-  hides it. The close button quits. **Ctrl+Alt+V** toggles local Windows
-  dictation, limited to 45 seconds. This needs a desktop speech recognizer
-  and microphone. Review the text before submitting.
+  hides it. The close button quits. Hold **Ctrl+Alt+V** to dictate and release
+  to stop. The microphone button also toggles dictation. Both use the local
+  Windows desktop speech recognizer, with a 45-second limit. By default
+  review the text before submitting. **松开发送** opts into sending the
+  task and screenshot on shortcut release. It applies to an unchanged
+  transcript started with an empty field and a real model. Manual dictation,
+  errors and timeouts never auto-submit. Control still requires approval.
+  Enable **本地朗读回复** to hear model replies using a
+  Windows voice. Starting dictation cancels speech.
 - The default **fake:demo** uses real screenshots and a scripted plan offline.
   It ignores the prompt. For your own task expand **模型和密钥**, choose or
   enter a `vendor:model` and supply a one-task API key or use the usual
   environment variable. The key field clears on submission and model changes.
+  **保存密钥** explicitly saves the key in Windows Credential Manager. Select
+  **使用此模型的 Windows 凭据** to use it again. Credentials are bound to the
+  model and endpoint. **删除** forgets that binding. A typed key takes
+  precedence over a saved one. The app never displays saved key values.
 - **预演** previews planned actions. **指导** only explains and marks up
   the screen with points, circles, arrows and highlights. **控制** requests
   permission each run. Because this frontend has no element table, every
   action scored by the risk gate requires confirmation. Press **Y** while the
-  prompt has focus to approve. Moving the mouse can interrupt the action.
+  prompt has focus to approve. For a pointer command the companion marks
+  its target before confirmation. Moving the mouse can interrupt the action.
   Prompts expire after 60 seconds. The mode resets to preview after a run.
+- **后台** requires one selected window. The agent can click standard Win32
+  push buttons and checkboxes, scroll, or click a plain Edit control and
+  then type. Authorization prompts can take focus. The input backend itself
+  uses targeted control messages, never global input. Password and read-only
+  edits, drags, modifier shortcuts and custom controls are unsupported.
+  Applications can ignore posted messages. Check the resulting screen.
 - **Esc twice** stops a running task. The tray menu also has a stop command.
   Input hooks may miss keys while an elevated application has focus.
-- All three modes capture the entire display under the cursor at capture
-  startup. Real models receive screenshots and task text, including in preview.
-  There is no per-app capture in this GUI. Only the ten most recent non-demo
+- **只共享一个窗口** limits preview, guide or background to the selected
+  top-level window. Separate dialogs are outside that scope. Keep the window
+  visible, in place and at the same size. A change of owner, movement,
+  minimization, a blank frame or a capture timeout stops sharing without
+  falling back to screen capture. Hardware-accelerated apps may return
+  incomplete frames. Use preview to check compatibility. The dedicated
+  capture process handles one frame at a time with a two-second response
+  timeout and a 5120 × 2880 pixel budget. Global control requires full
+  display capture. With window sharing off the configured display is used
+  (by default the display under the pointer at startup). Real models receive
+  screenshots and task text, including in preview. Only the ten most recent non-demo
   requests are kept for reuse until exit. Explicitly enabling session logs
   writes additional local events under the configured data directory.
 
@@ -48,6 +73,16 @@ pointer events, opens both overlay windows, exercises the drawing primitives
 and exits. It never requests microphone access or injects input. Exit code
 zero indicates success. The Python tests in `tests/test_desktop.py` exercise
 the gate, mapping, cancellation and worker lifetime with simulated inputs.
+
+To test private capture and background delivery on an interactive Windows
+desktop, run the following in PowerShell. The tests own their windows and
+use an offline planner. The credential tests use a simulated vault.
+
+```powershell
+& ./clients/windows/desktop/test-voice.ps1
+$env:FREEFALL_WINDOWS_E2E = "1"
+.venv/Scripts/python.exe -B -m pytest -p no:cacheprovider tests/test_desktop.py tests/test_desktop_keys.py tests/test_window_session.py
+```
 
 ## Rust command-line client
 

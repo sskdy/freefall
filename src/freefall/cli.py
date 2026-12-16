@@ -733,6 +733,8 @@ async def _run_async(args, cfg: Config, *, desktop=None) -> int:
 
     live = bool(args.live)
     guide = bool(getattr(args, "guide", False))
+    background = bool(getattr(args, "background", False))
+    window = getattr(args, "window", None)
     clock = SessionClock()
     out = Printer(clock) if desktop is None else desktop.status
     tele = Telemetry(cfg.runs_dir, clock, enabled=desktop is None or cfg.log_sessions)
@@ -756,8 +758,12 @@ async def _run_async(args, cfg: Config, *, desktop=None) -> int:
     )
 
     try:
-        display = pick_display(cfg.display)
-        backend = make_backend(args.capture_backend, cfg.exclude_bundle_ids)
+        if window is None:
+            display = pick_display(cfg.display)
+            backend = make_backend(args.capture_backend, cfg.exclude_bundle_ids)
+        else:
+            backend = args.capture
+            display = backend.target.display
     except Exception as exc:
         out(f"capture unavailable: {exc}")
         tele.close()
@@ -765,7 +771,12 @@ async def _run_async(args, cfg: Config, *, desktop=None) -> int:
     killswitch = KillSwitch()
     if desktop is not None:
         desktop.bind(killswitch)
-    exec_backend = make_input_backend(live)
+    if background:
+        from .window_session import BackgroundInput
+
+        exec_backend = BackgroundInput(backend.target)
+    else:
+        exec_backend = make_input_backend(live)
     executor = Executor(exec_backend, clock, killswitch, live=live)
     call_soon = asyncio.get_running_loop().call_soon_threadsafe
 
@@ -821,11 +832,13 @@ async def _run_async(args, cfg: Config, *, desktop=None) -> int:
         killswitch=killswitch,
         printer=out,
         on_action=None if desktop is None else desktop.action,
-        cursor=cursor_position,
+        on_confirm=None if desktop is None else desktop.preview,
+        cursor=cursor_position if window is None else None,
         ax_chain=None if sys.platform == "win32" else element_chain,
         config=BrainConfig(
             max_turns=cfg.turns_for("guide" if guide else "drive" if live else "dry-run"),
             guide=guide,
+            background=background,
             draw=desktop is None,
             max_seconds=cfg.max_seconds,
             max_tokens=cfg.max_tokens,
@@ -838,6 +851,15 @@ async def _run_async(args, cfg: Config, *, desktop=None) -> int:
         ),
     )
 
+    if background:
+        from .brain.prompt import BACKGROUND_HINT
+
+        brain.hints.append(BACKGROUND_HINT)
+        brain.hints.append(
+            "One Windows window only. Use single left clicks on standard buttons or edit fields. "
+            "Click a plain edit before typing. No modifier shortcuts, dragging or window management."
+        )
+
     monitor = None
     if not args.no_tap:
         from .act.interrupt import UserInputMonitor
@@ -846,12 +868,13 @@ async def _run_async(args, cfg: Config, *, desktop=None) -> int:
         on_user_input = watch_user_input(brain, executor, loop)
         monitor = UserInputMonitor(
             killswitch,
-            on_user_input=on_user_input if live else None,
+            on_user_input=on_user_input if live and not background else None,
             on_kill=lambda: loop.call_soon_threadsafe(out, "KILL SWITCH: Esc x2, stopping")
             if desktop is None
             else loop.call_soon_threadsafe(desktop.stop),
         ).start()
-        brain.user_idle = monitor.idle_for
+        if not background:
+            brain.user_idle = monitor.idle_for
         if monitor.error:
             out(f"warning: {monitor.error}; Esc x2 and user-input interruption are OFF")
             if live:
@@ -923,6 +946,8 @@ async def _run_async(args, cfg: Config, *, desktop=None) -> int:
             tele.close()
 
     if desktop is not None:
+        if capturer.last_error and (killswitch.stopped or not ring.newest()):
+            result.error = capturer.last_error
         desktop.finish(result)
         return 0 if result.status in {"done", "asked"} or (not live and result.status == "unverified") else 1
 

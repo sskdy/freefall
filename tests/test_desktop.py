@@ -56,6 +56,11 @@ def test_actions_use_mapped_coordinates():
     assert events[-1]["point"] is None
     ui.action(ExecResult(Command("type", {"text": "sensitive"}, "type sensitive")))
     assert "sensitive" not in str(events)
+    assert not events[-1]["reply"]
+    ui.action(ExecResult(Command("say", {"text": "请看这里"}, "")))
+    assert events[-1]["reply"] and events[-1]["text"] == "请看这里"
+    ui.action(ExecResult(Command("say", {"text": "no"}, ""), error="blocked"))
+    assert not events[-1]["reply"]
 
 
 def test_approval_is_one_use_and_expires():
@@ -89,6 +94,22 @@ def test_guide_uses_captured_monitor_and_pixel_scale():
     assert events[-1]["shape"] == "highlight"
     assert events[-1]["bounds"] == [-1600, 200, 1600, 1200]
     assert events[-1]["geometry"] == [101, 1, 200, 100]
+
+
+def test_consent_preview_and_execution_agree_on_secondary_display():
+    from freefall.act.events import HeldState, plan_events
+    from freefall.act.mapping import Mapping
+
+    events = []
+    ui = Desktop(events.append)
+    frame = Frame(b"", 800, 600, 0, display=DisplayGeometry(2, -1600, 200, 1600, 1200, 1))
+    cmd = Command("click", {"x": 400, "y": 0}, "click 400 0")
+    ui.preview(cmd, frame)
+    ui.action(ExecResult(cmd, plan_events(cmd, Mapping.for_frame(frame), HeldState())), frame)
+    assert [e["type"] for e in events] == ["target", "action"]
+    assert events[0]["point"] == events[1]["point"] == [-799, 201]
+    ui.preview(Command("type", {"text": "secret"}, ""), frame)
+    assert len(events) == 2
 
 
 @pytest.mark.skipif(sys.platform != "win32", reason="Windows anonymous pipe")

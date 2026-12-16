@@ -16,7 +16,9 @@ namespace Freefall
         StreamWriter pipe;
         public bool Submitted { get; private set; }
 
-        public Worker(bool catalog)
+        public enum Request { Session, Models, Windows }
+
+        public Worker(Request request = Request.Session)
         {
             string root = Directory.GetParent(AppDomain.CurrentDomain.BaseDirectory.TrimEnd('\\')).FullName;
             string python = Path.Combine(root, @"brain\python\python.exe");
@@ -24,8 +26,8 @@ namespace Freefall
                 python = Path.Combine(root, @".venv\Scripts\python.exe");
             if (!File.Exists(python))
                 throw new FileNotFoundException("找不到 Freefall 的 Python 环境，请先按 Windows 说明构建。");
-            child.StartInfo = new ProcessStartInfo(python,
-                "-I -B -X utf8 -m freefall.desktop" + (catalog ? " --models" : "")) {
+            string option = request == Request.Models ? " --models" : request == Request.Windows ? " --windows" : "";
+            child.StartInfo = new ProcessStartInfo(python, "-I -B -X utf8 -m freefall.desktop" + option) {
                 UseShellExecute = false, CreateNoWindow = true, WorkingDirectory = root,
                 RedirectStandardInput = true, RedirectStandardOutput = true,
                 StandardOutputEncoding = Encoding.UTF8, RedirectStandardError = true

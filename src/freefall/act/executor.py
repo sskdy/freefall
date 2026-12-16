@@ -62,8 +62,12 @@ class Executor:
         try:
             mapping = Mapping.for_frame(frame) if frame is not None else None
             res.events = plan_events(cmd, mapping, deepcopy(self.held))
+            validate = getattr(self.backend, "validate", None)
+            if validate:
+                validate(res.events)
         except Exception as exc:
             res.error = str(exc)
+            res.events.clear()
             return res
         try:
             await self._post_events(res)

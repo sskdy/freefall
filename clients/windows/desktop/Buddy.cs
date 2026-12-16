@@ -22,6 +22,8 @@ namespace Freefall
         readonly Window window = App.Load("Buddy.xaml");
         readonly Stopwatch flight = new Stopwatch();
         readonly IntPtr handle;
+        readonly System.Windows.Shapes.Path drop;
+        readonly Brush working;
         readonly bool excluded;
         Point position, start, goal;
         double duration;
@@ -46,6 +48,8 @@ namespace Freefall
         public Buddy()
         {
             excluded = Prepare(window);
+            drop = (System.Windows.Shapes.Path)window.FindName("Drop");
+            working = drop.Fill;
             handle = new WindowInteropHelper(window).Handle;
             var pulse = (FrameworkElement)window.FindName("Pulse");
             var cycle = TimeSpan.FromSeconds(1.1);
@@ -64,14 +68,20 @@ namespace Freefall
             Label(label);
         }
 
-        public void Label(string text)
+        public enum State { Working, Thinking, Waiting, Done, Error }
+        public void Label(string text, State state = State.Working)
         {
+            drop.Fill = state == State.Waiting ? Brushes.DarkOrange :
+                        state == State.Thinking ? Brushes.CornflowerBlue :
+                        state == State.Done ? Brushes.MediumSeaGreen :
+                        state == State.Error ? Brushes.Crimson : working;
+            ((System.Windows.Shapes.Ellipse)window.FindName("Pulse")).Fill = drop.Fill;
             ((TextBlock)window.FindName("Label")).Text = text;
         }
 
         public void Fly(Point target)
         {
-            if (!window.IsVisible || (flight.IsRunning && goal == target)) return;
+            if (!window.IsVisible || position == target || (flight.IsRunning && goal == target)) return;
             start = position;
             goal = target;
             duration = SystemParameters.ClientAreaAnimation ? Math.Min(.55, .16 + (goal - start).Length / 4200) : 0;
