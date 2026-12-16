@@ -1,5 +1,56 @@
 # Freefall for Windows
 
+## Desktop preview
+
+The Chinese-language desktop app uses WPF and the existing Windows Python
+capture, planner, safety gate and input backends. It starts a worker per
+request over private pipes. No separate server or Rust compiler is needed
+for this source build. Use Windows x64 with .NET Framework 4.8, CPython
+3.11+ and uv. From the repository root in PowerShell, skip the first two
+commands if the project environment is already installed.
+
+```powershell
+uv venv --python ">=3.11" .venv
+uv pip install --python .venv/Scripts/python.exe -e '.[dev]'
+& ./clients/windows/desktop/build.ps1
+& ./build/Freefall.exe
+```
+
+Keep the executable under `build` alongside the project's `.venv` directory
+at the repository root. The MSI build stages the same app under `bin` and
+provides its own Python runtime.
+
+- Use **Ctrl+Alt+Space** or the tray icon to open the panel. The minus button
+  hides it. The close button quits. **Ctrl+Alt+V** toggles local Windows
+  dictation, limited to 45 seconds. This needs a desktop speech recognizer
+  and microphone. Review the text before submitting.
+- The default **fake:demo** uses real screenshots and a scripted plan offline.
+  It ignores the prompt. For your own task expand **模型和密钥**, choose or
+  enter a `vendor:model` and supply a one-task API key or use the usual
+  environment variable. The key field clears on submission and model changes.
+- **预演** previews planned actions. **指导** only explains and marks up
+  the screen with points, circles, arrows and highlights. **控制** requests
+  permission each run. Because this frontend has no element table, every
+  action scored by the risk gate requires confirmation. Press **Y** while the
+  prompt has focus to approve. Moving the mouse can interrupt the action.
+  Prompts expire after 60 seconds. The mode resets to preview after a run.
+- **Esc twice** stops a running task. The tray menu also has a stop command.
+  Input hooks may miss keys while an elevated application has focus.
+- All three modes capture the entire display under the cursor at capture
+  startup. Real models receive screenshots and task text, including in preview.
+  There is no per-app capture in this GUI. Only the ten most recent non-demo
+  requests are kept for reuse until exit. Explicitly enabling session logs
+  writes additional local events under the configured data directory.
+
+For a Windows smoke test, run `build\Freefall.exe --smoke` with the app
+closed. It captures the real display offline, checks the scripted task and
+pointer events, opens both overlay windows, exercises the drawing primitives
+and exits. It never requests microphone access or injects input. Exit code
+zero indicates success. The Python tests in `tests/test_desktop.py` exercise
+the gate, mapping, cancellation and worker lifetime with simulated inputs.
+
+## Rust command-line client
+
 The Windows client: the shared Rust core (`../core`) plus real Windows
 backends. One binary, `freefall-windows`, talks to the brain over the loopback
 WebSocket like the macOS app does.

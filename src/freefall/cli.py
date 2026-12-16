@@ -714,7 +714,7 @@ def watch_user_input(brain, executor, loop):
     return on_user_input
 
 
-async def _run_async(args, cfg: Config) -> int:
+async def _run_async(args, cfg: Config, *, desktop=None) -> int:
     from .act.backend import make_input_backend
     from .act.executor import Executor
     from .brain import Brain, BrainConfig, Printer, timing_table
@@ -732,9 +732,10 @@ async def _run_async(args, cfg: Config) -> int:
     from .telemetry import Telemetry
 
     live = bool(args.live)
+    guide = bool(getattr(args, "guide", False))
     clock = SessionClock()
-    out = Printer(clock)
-    tele = Telemetry(cfg.runs_dir, clock)
+    out = Printer(clock) if desktop is None else desktop.status
+    tele = Telemetry(cfg.runs_dir, clock, enabled=desktop is None or cfg.log_sessions)
     mode = "LIVE" if live else "dry-run (nothing is injected)"
     out(f"freefall {__version__} | mode={mode} | session {tele.session_id}")
 
@@ -762,6 +763,8 @@ async def _run_async(args, cfg: Config) -> int:
         tele.close()
         return 2
     killswitch = KillSwitch()
+    if desktop is not None:
+        desktop.bind(killswitch)
     exec_backend = make_input_backend(live)
     executor = Executor(exec_backend, clock, killswitch, live=live)
     call_soon = asyncio.get_running_loop().call_soon_threadsafe
@@ -796,12 +799,14 @@ async def _run_async(args, cfg: Config) -> int:
         threshold=cfg.risk_threshold,
         timeout_s=cfg.risk_timeout_s,
         mode=cfg.risk_check,
-        confirm=terminal_confirm,
+        confirm=terminal_confirm if desktop is None else desktop.confirm,
         live=live,
         confirmations=cfg.confirmations and not getattr(args, "no_confirm", False),
         fast_path=cfg.risk_fast_path,
     )
-    tasks = TaskStore(Path(cfg.data_dir) / "tasks.sqlite", session=tele.session_id)
+    # Keep desktop prompts isolated from other model sessions and CLI history.
+    store = Path(cfg.data_dir) / "tasks.sqlite" if desktop is None else ":memory:"
+    tasks = TaskStore(store, session=tele.session_id)
     from .act.ax import element_chain
 
     brain = Brain(
@@ -815,10 +820,13 @@ async def _run_async(args, cfg: Config) -> int:
         tasks=tasks,
         killswitch=killswitch,
         printer=out,
+        on_action=None if desktop is None else desktop.action,
         cursor=cursor_position,
         ax_chain=None if sys.platform == "win32" else element_chain,
         config=BrainConfig(
-            max_turns=cfg.turns_for("drive" if live else "dry-run"),
+            max_turns=cfg.turns_for("guide" if guide else "drive" if live else "dry-run"),
+            guide=guide,
+            draw=desktop is None,
             max_seconds=cfg.max_seconds,
             max_tokens=cfg.max_tokens,
             frames_per_turn=cfg.frames_per_turn,
@@ -839,7 +847,9 @@ async def _run_async(args, cfg: Config) -> int:
         monitor = UserInputMonitor(
             killswitch,
             on_user_input=on_user_input if live else None,
-            on_kill=lambda: loop.call_soon_threadsafe(out, "KILL SWITCH: Esc x2, stopping"),
+            on_kill=lambda: loop.call_soon_threadsafe(out, "KILL SWITCH: Esc x2, stopping")
+            if desktop is None
+            else loop.call_soon_threadsafe(desktop.stop),
         ).start()
         brain.user_idle = monitor.idle_for
         if monitor.error:
@@ -908,6 +918,13 @@ async def _run_async(args, cfg: Config) -> int:
         if voice_task:
             voice_task.cancel()
         await aclose_all()
+        if desktop is not None:
+            tasks.close()
+            tele.close()
+
+    if desktop is not None:
+        desktop.finish(result)
+        return 0 if result.status in {"done", "asked"} or (not live and result.status == "unverified") else 1
 
     if result.status == "unverified":
         out(

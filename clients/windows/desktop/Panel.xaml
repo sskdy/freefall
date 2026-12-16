@@ -1,0 +1,86 @@
+<Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        Title="Freefall" Width="488" SizeToContent="Height" ResizeMode="NoResize"
+        WindowStartupLocation="CenterScreen" WindowStyle="None" AllowsTransparency="True"
+        Background="Transparent" FontFamily="Segoe UI, Microsoft YaHei UI" FontSize="14"
+        Foreground="#15171C" Topmost="True">
+  <Window.Resources>
+    <Style TargetType="Button">
+      <Setter Property="Background" Value="#F2F3F5"/>
+      <Setter Property="Foreground" Value="#242633"/>
+      <Setter Property="Padding" Value="14,9"/>
+      <Setter Property="Cursor" Value="Hand"/>
+      <Setter Property="Template">
+        <Setter.Value>
+          <ControlTemplate TargetType="Button">
+            <Border Background="{TemplateBinding Background}" CornerRadius="10" Padding="{TemplateBinding Padding}">
+              <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
+            </Border>
+            <ControlTemplate.Triggers>
+              <Trigger Property="IsMouseOver" Value="True"><Setter Property="Opacity" Value="0.78"/></Trigger>
+              <Trigger Property="IsPressed" Value="True"><Setter Property="Opacity" Value="0.62"/></Trigger>
+              <Trigger Property="IsEnabled" Value="False"><Setter Property="Opacity" Value="0.4"/></Trigger>
+            </ControlTemplate.Triggers>
+          </ControlTemplate>
+        </Setter.Value>
+      </Setter>
+    </Style>
+  </Window.Resources>
+  <Border Margin="14" Padding="22,16,22,20" Background="White" CornerRadius="22" BorderThickness="1" BorderBrush="#DFE1E6">
+    <Border.Effect><DropShadowEffect BlurRadius="22" ShadowDepth="4" Opacity="0.18"/></Border.Effect>
+    <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+    <StackPanel>
+      <DockPanel Name="Header" Background="Transparent">
+        <Button DockPanel.Dock="Right" Name="Quit" Background="Transparent" Padding="9,5" Content="✕" ToolTip="退出"/>
+        <Button DockPanel.Dock="Right" Name="Hide" Background="Transparent" Padding="10,5" Content="—" ToolTip="收起到托盘"/>
+        <Path Fill="#FF6233" Data="M3,3 L18.43,7.34 A9,9 0 1 1 7.34,18.43 Z" VerticalAlignment="Center"/>
+        <TextBlock Text="Freefall" FontWeight="SemiBold" FontSize="21" Margin="9,0,0,0" VerticalAlignment="Center"/>
+        <TextBlock Name="Shortcut" Text="Ctrl + Alt + Space" FontSize="12" Foreground="#737984" VerticalAlignment="Center" Margin="12,4,0,0"/>
+      </DockPanel>
+      <StackPanel Name="Editor">
+        <Border Background="#F4F5F8" CornerRadius="13" Padding="14,12" Margin="0,18,0,12">
+          <Grid>
+            <TextBlock Name="Hint" Text="想让我在屏幕上做什么？" Foreground="#737984" FontSize="16" IsHitTestVisible="False"/>
+            <TextBox Name="Task" Background="Transparent" BorderThickness="0" FontSize="16" TextWrapping="Wrap" MinLines="2" MaxLines="4" MaxLength="4096" VerticalScrollBarVisibility="Auto" AutomationProperties.Name="任务"/>
+          </Grid>
+        </Border>
+        <DockPanel>
+          <Button DockPanel.Dock="Right" Name="Start" Background="#DE4619" Foreground="White" FontWeight="SemiBold" Content="开始预演  ↵" MinWidth="112"/>
+          <Button Name="Mic" Content="听写" ToolTip="使用 Windows 本地语音识别，点击结束" Margin="0,0,8,0"/>
+          <ComboBox Name="Mode" SelectedIndex="0" VerticalContentAlignment="Center" Margin="0,0,10,0" Padding="8,5">
+            <ComboBoxItem Content="预演 · 不操作"/>
+            <ComboBoxItem Content="控制 · 需授权"/>
+            <ComboBoxItem Content="指导 · 只标注"/>
+          </ComboBox>
+        </DockPanel>
+        <ComboBox Name="Recent" Visibility="Collapsed" MaxDropDownHeight="140" Padding="6" Margin="0,0,0,12"
+                  AutomationProperties.Name="最近的任务" ToolTip="仅保留本次打开期间最近的指令，选择后可编辑"/>
+        <Expander Header="模型和密钥" Margin="0,16,0,0" FontSize="13">
+          <StackPanel Margin="0,8,0,2">
+            <ComboBox Name="Provider" IsEditable="True" IsTextSearchEnabled="False" MaxDropDownHeight="180" Padding="7" AutomationProperties.Name="vendor:model"/>
+            <TextBlock Margin="0,10,0,5" Foreground="#5A606C" Text="API Key · 仅用于本次任务，留空读取环境变量"/>
+            <PasswordBox Name="Secret" Padding="7" MaxLength="4096" AutomationProperties.Name="API Key"/>
+          </StackPanel>
+        </Expander>
+        <TextBlock Name="Disclosure" FontSize="12" Foreground="#5A606C" TextWrapping="Wrap" Margin="0,10,0,0"/>
+      </StackPanel>
+      <StackPanel Name="Consent" Visibility="Collapsed" Margin="0,15,0,0">
+        <TextBlock FontSize="16" FontWeight="SemiBold" Text="允许这项操作吗？"/>
+        <ScrollViewer MaxHeight="160" VerticalScrollBarVisibility="Auto" Margin="0,10">
+          <TextBlock Name="Prompt" TextWrapping="Wrap"/>
+        </ScrollViewer>
+        <UniformGrid Columns="2">
+          <Button Name="Deny" Content="拒绝" Margin="0,0,6,0"/>
+          <Button Name="Allow" Content="仅允许这一次" Background="#15171C" Foreground="White"/>
+        </UniformGrid>
+      </StackPanel>
+      <Border CornerRadius="12" Background="#FFF3ED" Padding="13,11" Margin="0,15,0,0">
+        <StackPanel>
+          <TextBlock Name="Status" FontWeight="SemiBold" TextWrapping="Wrap" MaxHeight="60" Text="正在加载…"/>
+          <TextBox Name="Details" IsReadOnly="True" Foreground="#5A606C" Background="Transparent" BorderThickness="0" FontSize="13" TextWrapping="Wrap" MaxHeight="105" VerticalScrollBarVisibility="Auto" Visibility="Collapsed"/>
+        </StackPanel>
+      </Border>
+      <Button Name="Stop" Content="停止任务   ·   Esc × 2" Visibility="Collapsed" Background="#B82644" Foreground="White" Margin="0,12,0,0"/>
+    </StackPanel>
+    </ScrollViewer>
+  </Border>
+</Window>

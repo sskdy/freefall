@@ -253,7 +253,9 @@ class Brain:
         pointer=None,
         elements=None,
         app_notes=None,
+        on_action: Callable[[ExecResult, Frame], None] | None = None,
     ):
+        self.on_action = on_action
         self.provider = provider
         # The user's per-app notes (app_notes.AppNotes); None = none sent.
         self.app_notes = app_notes
@@ -1051,6 +1053,8 @@ class Brain:
             status += ", would ask user" if self.cfg.dry_run else ""
         self.confirmed.append(f"{cmd.as_written} ({status})")
         self._report(cmd, res.events, verdict, timing)
+        if self.on_action:
+            self.on_action(res, frame)
         if cmd.verb == "note" and res.error is None:
             self.tasks.note_for(note_task_id, cmd.args["text"])
         if cmd.verb == "open" and res.error is None:
