@@ -39,6 +39,22 @@ async def write_answer(ui, data):
         ui.send(dict(type="cancelled"))
         return 1
     n = list(options)[choice]
+    result = await place_text(ui, target, table, n, options[n], text)
+    if result["ok"]:
+        ui.send(dict(type="result", status="done", text="已写入并核验"))
+        return 0
+    if result.get("error"):
+        ui.send(dict(type="error", text=result["error"]))
+    else:
+        ui.send(dict(type="cancelled"))
+    return 1
+
+
+async def place_text(ui, target, table, n, label, text, *, current=lambda: True, selection_only=False):
+    """Bind confirmation to a single control, snapshot and literal value."""
+    stale = dict(ok=False, error="控件或选区已变化，未写入")
+    if not current():
+        return stale
     el = table.get(n)
     anchor = f"{table.table}:{n}"
     effect = el.get("edit")
@@ -46,29 +62,31 @@ async def write_answer(ui, data):
     target.check()
     if "focus" in el["actions"]:
         ref = await ui.automation(op="el_focus", anchor=anchor)
+        if not ref.get("hwnd") or not current():
+            return stale
         native = BackgroundInput(target)
         snapshot = native.edit_snapshot(ref)
         effect = "caret" if snapshot[1][0] == snapshot[1][1] else "range"
     elif not effect:
         prepared = await ui.automation(op="prepare_write", anchor=anchor)
         effect = prepared.get("effect")
-    if effect not in EFFECTS:
-        raise ValueError("无法核验目标控件，请重新选择")
-    prompt = f"{options[n]}\n{EFFECTS[effect]}。不会按回车发送。\n\n{text}"
+    if not current() or effect not in EFFECTS:
+        return stale
+    if selection_only and effect not in {"caret", "range", "word"}:
+        return dict(ok=False, error="无法核验选区，已拒绝替换整个控件")
+    prompt = f"{label}\n{EFFECTS[effect]}。不会按回车发送。\n\n{text}"
     if not await ui.ask(prompt, action=True):
-        ui.send(dict(type="cancelled"))
-        return 1
+        return dict(ok=False)
+    if not current():
+        return stale
     target.check()
     if native:
-        current = await ui.automation(op="el_focus", anchor=anchor)
-        if current != ref or native.edit_snapshot(current) != snapshot:
-            ui.send(dict(type="error", text="控件或选区已变化，未写入"))
-            return 1
+        updated = await ui.automation(op="el_focus", anchor=anchor)
+        if not current() or updated != ref or native.edit_snapshot(updated) != snapshot:
+            return stale
         native._edit(target.check(), ref["hwnd"], (), text, expected_state=snapshot)
     else:
         result = await ui.automation(op="el_type" if el.get("edit") else "commit_write", anchor=anchor, text=text)
         if result.get("verified") is not True or result.get("ok") is not True:
-            ui.send(dict(type="error", text="目标已变化或写入未能核验，请检查原窗口，未重试"))
-            return 1
-    ui.send(dict(type="result", status="done", text="已写入并核验"))
-    return 0
+            return dict(ok=False, error="目标已变化或写入未能核验，请检查原窗口，未重试")
+    return dict(ok=True, verified=True)

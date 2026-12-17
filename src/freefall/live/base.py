@@ -70,6 +70,7 @@ class LiveEvent:
     audio: bytes = b""
     active: bool = False
     usage: Usage | None = None
+    interrupted: bool = False  # Audio delivered alongside an interruption marker.
 
 
 class LiveBackend(Protocol):

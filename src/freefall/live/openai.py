@@ -199,8 +199,20 @@ class OpenAIRealtimeBackend:
                 return
 
     async def events(self) -> AsyncIterator[LiveEvent]:
+        # A cancelled generation can still deliver buffered deltas after VAD
+        # has ended. Only forward audio for the current response.
+        response_id = None
+        muted = False
         async for ev in self._wire_events():
             kind = ev.get("type", "")
+            if kind == "response.created":
+                response_id = (ev.get("response") or {}).get("id")
+                muted = False
+            elif kind == "input_audio_buffer.speech_started" and response_id:
+                muted = True
+            if self.speak and response_id and (kind == self.audio_event or kind in self.transcript_events):
+                if muted or ev.get("response_id", response_id) != response_id:
+                    continue
             if kind in self.transcript_events:
                 yield LiveEvent("transcript_out", text=ev.get("delta", ""))
             elif kind == self.audio_event:

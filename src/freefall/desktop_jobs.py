@@ -54,6 +54,27 @@ edit=cells for exact rectangular Excel TSV (escape tabs as \\t and line breaks a
 Output done "summary" as soon as all requested steps are complete. A readback_verified write already matched
 the requested value. Never repeat it to check it. Use say "question" if blocked. No pixel clicks, global shortcuts or unbound input."""
 
+    recovered = False
+
+    async def _turn(self, turn):
+        import httpx
+
+        try:
+            return await super()._turn(turn)
+        except Exception as exc:
+            # One fresh observation per stage, only on a transport failure
+            # before the first command. Never retry a refusal or ambiguous write.
+            transient = (TimeoutError, ConnectionError, httpx.TransportError)
+            if (self.recovered or self.dispatched or self.timings or not self._model_failed
+                    or self.killswitch.stopped or self.interrupted.is_set()
+                    or not isinstance(exc, transient) and not isinstance(exc.__cause__, transient)):
+                raise
+            self.recovered = True
+            self._model_failed = False
+            self.elements.clear()
+            self.print("规划连接中断，尚未执行操作。重新读取控件并重试一次。")
+            return await super()._turn(turn)
+
     def _planner_request(self, parts, context, frames):
         state = {key: parts[key] for key in ("task", "turn", "max_turns", "elements", "elements_truncated")}
         state.update(confirmed=self.confirmed[-12:], feedback=parts["feedback"][-6:], notes=parts["notes"][-5:])
@@ -69,7 +90,8 @@ the requested value. Never repeat it to check it. Use say "question" if blocked.
             anchor = self.elements.hit_anchor(self.table, x, y, enabled=True)
             if not anchor:
                 return Verdict("deny", "无法确定滚动控件")
-        if cmd.verb in ("scroll", "type", "press") and assessed.action == "allow":
+        auto_scroll = cmd.verb == "scroll" and getattr(self.gate, "authorization", None) in ("smart", "task")
+        if cmd.verb in ("scroll", "type", "press") and assessed.action == "allow" and not auto_scroll:
             assessed = Verdict("confirm", "委派操作仅限已选控件")
         verdict = await super()._finalize(cmd, assessed, frame)
         if verdict.action == "allow":
@@ -156,14 +178,20 @@ class Jobs:
             plan = workflow(text, steps, ui.active_window, self.stream.windows)
         except ValueError as exc:
             return dict(ok=False, error=str(exc))
+        if self.uncertain:
+            return dict(ok=False, error="Review the uncertain stage in the desktop panel before starting another job.")
         if split_spec(self.cfg.provider)[0] == "fake":
             return dict(ok=False, error="Choose a planner in the desktop model picker")
         description = "\n".join(f"{i}. 窗口 {step['window']} · {step['text']}" for i, step in enumerate(plan, 1))
         media = "、截图" if ui.vision else ""
         prompt = (
             f"委派给 {self.cfg.provider}？\n{description}\n"
-            f"规划模型接收每步任务、控件{media}和操作记录。结果摘要传给后续步骤和 Live。切换和操作都需确认。"
+            f"规划模型接收每步任务、控件{media}和操作记录。结果摘要传给后续步骤和 Live。写入和按钮操作需要单独确认。"
         )
+        if self.stream.auto_switch:
+            prompt += "\n按上方顺序自动切换联合画面中的窗口。"
+        else:
+            prompt += "\n每次切换窗口均需确认。"
         if ui.journal and ui.journal.memory:
             prompt += "\n附带此模型的长期记忆和当前应用备注。"
         if not await ui.ask(prompt, window=ui.active_window):
@@ -174,6 +202,26 @@ class Jobs:
         self.uncertain = False
         return self._launch()
 
+    async def review(self):
+        # Local UI only. Neither a tool call nor a model-generated summary can
+        # certify a potentially committed mutation.
+        if not self.uncertain or self.busy or self.options["killswitch"].stopped:
+            return
+        index = len(self.previous)
+        if index >= len(self.plan) or self.stage != index + 1:
+            return
+        ui = self.stream.ui
+        step = self.plan[index]
+        prompt = (f"请在原窗口核对第 {self.stage}/{self.total} 阶段，必要时先手动完成。"
+                  f"\n{step['text']}\n确认整阶段已完成并跳过？不会再次执行。后续阶段仍需单独恢复。")
+        if not await ui.ask(prompt, window=step["window"]):
+            return
+        self.previous.append(dict(window=step["window"], result="Completion confirmed manually. Recheck any needed data."))
+        self.uncertain = False
+        self.state = "done" if len(self.previous) == self.total else "paused"
+        self.summary = f"已人工核对 {len(self.previous)}/{self.total} 个阶段"
+        ui.send(dict(type="job", text=self.summary, state=self.state, resumable=self.resumable))
+
     async def resume(self):
         if not self.resumable or self.options["killswitch"].stopped:
             return dict(ok=False, error="No safely resumable workflow. Review uncertain effects manually.")
@@ -181,7 +229,9 @@ class Jobs:
         step = self.plan[index]
         prompt = (f"继续委派任务 #{self.number}？已完成 {index}/{self.total} 个阶段，不重复执行。"
                   f"\n从窗口 {step['window']} 的第 {index + 1} 阶段继续。\n" +
-                  "\n".join(item["text"] for item in self.plan[index:]))
+                  "\n".join(f"窗口 {item['window']} · {item['text']}" for item in self.plan[index:]))
+        if self.stream.auto_switch:
+            prompt += "\n按此顺序自动切换已共享窗口。"
         if not await self.stream.ui.ask(prompt, window=step["window"]):
             return dict(ok=False, error="Resume declined")
         return self._launch()
@@ -203,17 +253,20 @@ class Jobs:
         async with asyncio.timeout(self.cfg.max_seconds):
             for index, step in enumerate(self.plan[start:], start + 1):
                 self.stage = index
-                if not await self.stream.switch(step["window"]):
+                if not await self.stream.switch(step["window"], planned=True):
                     raise asyncio.CancelledError
                 if self.options["killswitch"].stopped:
                     raise asyncio.CancelledError
                 self.stream.ui.send(dict(type="job", state="running",
-                                         text=f"委派任务 #{self.number} · {index}/{self.total} · 窗口 {step['window']}"))
+                                         text=f"委派任务 #{self.number} · {index}/{self.total} · 窗口 {step['window']} · {step['text'][:100]}",
+                                         stage=index, total=self.total, completed=len(self.previous)))
                 result = await self._stage(provider, step["text"], self.previous)
                 if result.error or result.status != "done":
                     return result
                 self.uncertain = False
                 self.previous.append(dict(window=step["window"], result=(result.summary or "")[:MAX_SUMMARY]))
+                self.stream.ui.send(dict(type="job", state="running", stage=index, total=self.total,
+                                         completed=index, text=f"已完成 {index}/{self.total} · {self.previous[-1]['result']}"))
             return result
 
     async def _stage(self, provider, text, previous):
@@ -252,7 +305,8 @@ class Jobs:
             message += f" · 已完成 {len(self.previous)}/{self.total}，可说“继续委派”"
         elif self.uncertain:
             message += " · 本阶段可能已执行，请核对结果，不会重放"
-        ui.send(dict(type="job", text=message, state=self.state, resumable=self.resumable))
+        ui.send(dict(type="job", text=message, state=self.state, resumable=self.resumable,
+                     needs_review=self.uncertain, completed=len(self.previous), total=self.total))
         if not self.stream.closing:
             agent = self.stream.agent
             watcher = asyncio.create_task(self._notify(message))

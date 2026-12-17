@@ -138,8 +138,8 @@ memory. The optional local task archive can still record the request text.
 
 ### Authorization and verification
 
-For **后台 · 单窗口**, choose one of three policies. Confirm the window and
-task first. Each task resets the picker to **谨慎**.
+For **后台 · 单窗口**, **Live · 单窗口操作** or **Live · 跨窗口协作**, choose one of three policies. Confirm the window and
+task first. Ending a task or Live session resets the picker to **谨慎**.
 
 | Policy | Operations allowed after initial approval |
 | --- | --- |
@@ -150,8 +150,11 @@ task first. Each task resets the picker to **谨慎**.
 For navigation, the target must have a name, an enabled UIA pattern and
 a matching role, outside menus and dialogs. A missing or failed risk
 decision requires confirmation. Text input, clipboard writes, opening
-targets, toggles and button presses always require approval. Live,
-whole-desktop control and application sharing have separate policies.
+targets, toggles and button presses always require approval. Whole-desktop control and application sharing
+have separate policies. In Live, **视觉辅助** with **智能** or **任务授权**
+adds a second visual risk check for eligible controls. It sends the active
+window and action context to the planner and can incur additional charges.
+Failed checks return to manual approval.
 
 **模型核验** allows extra calls with screenshots and task context in
 non-Live control and background tasks. Enter an image-capable
@@ -240,8 +243,14 @@ even though the client filters recognized credentials.
 
 Choose **Live · 实时指导**. Choose a window for private sharing or leave
 the box unchecked for the entire display. Review the sharing prompt before
-approving. This mode only explains and draws. Use **朗读回复** with headphones
-for spoken replies. Use the tray stop command or press Esc twice to end
+approving. This mode only explains and draws. With a realtime model,
+enable **播放 Live 模型原声** for streaming PCM playback on the default
+Windows output device. This option takes precedence over **朗读回复**.
+Use headphones to reduce echo. The player discards queued speech on a
+provider interruption or speech-start event. If the device fails or the
+queue fills, playback stops and the text channel stays available. No audio
+is written to disk. Leave native playback off for the existing text-to-speech
+route. Use the tray stop command or press Esc twice to end
 the session. Each session has the configured `max_seconds` limit (120 seconds
 by default). The next session requires fresh permission.
 
@@ -255,16 +264,19 @@ The private window modes never escalate to global control.
 
 Live Drive accepts up to 12 related commands per tool call. Live window
 control accepts up to 12 distinct control references from the same lookup.
-A text read needs its own request. Each batch is validated before the first
+A text read or selection insertion needs its own request. Each batch is validated before the first
 step. Each action still passes through the gate. Refusal, stale references
 or interruption stop the rest and report the number completed.
 
 Choose **Live · 单窗口操作** to let a realtime model request specific actions.
 Select one window, review the microphone and window sharing prompt, then
 authorize background control. The model can request pages of enabled control
-names, roles and bounds from that window. Each press, scroll or single-line field
-replacement requires its own confirmation. Check the target and the entire
-replacement text. Declining leaves the conversation open. Detected speech
+names, roles and bounds from that window. The default policy asks for
+each input. To edit a selection, ask Live to insert text at the caret or
+replace only the selected range. The insert operation checks the selection
+again after confirmation and refuses controls exposing only whole-field
+replacement. The separate type operation still replaces a whole field.
+Review the target and the entire proposed text. Declining leaves the conversation open. Detected speech
 cancels a pending request. An already dispatched action cannot be undone.
 
 Control references expire on a new lookup, interruption or operation.
@@ -282,17 +294,28 @@ The window list stays local. The realtime model learns the number of
 windows and the current index. Review the destination before approving a
 switch. A new capture buffer and control table replace the previous ones.
 Earlier content remains in the conversation and can inform later requests.
-Only one window is captured at a time. If a separate dialog opens, ask Live
+By default one window is captured at a time. If a separate dialog opens, ask Live
 to discover another window of the current app. Pick it in the local prompt
 and confirm the switch separately. Only visible windows of that process
 instance are eligible, up to four total. Switching away before closing a
 shared dialog keeps the session open. Losing the active window ends sharing.
 
+Enable **联合画面** before starting to continuously share all selected
+windows. The active window occupies the top left at its original capture
+scale. Each other window has a numbered, read-only preview on the right.
+This can increase image costs. The model only gets actionable control
+references for the active window. It must switch and look up controls
+again before acting on another one. Restart Live to change the approved
+window set. The client uses isolated per-window captures and stops on
+capture failure. It never substitutes a desktop screenshot.
+
 Both window modes support delegation. Configure a real planner in **模型和密钥**
 and supply its key through the project environment. Review the ordered plan
 before approving it. One job can visit up to eight stages in selected windows,
-including a return to an earlier window. Each switch and action requires
-separate approval. A declined switch or incomplete stage ends the workflow.
+including a return to an earlier window. With both **联合画面** and
+**任务授权**, approval covers the listed switches in the reviewed plan.
+Ad hoc switches still ask. A declined switch or incomplete stage pauses
+the workflow. The panel shows stage progress and completion summaries.
 The planner receives task text, the active window's control table, action
 history and short results from completed stages. It can press controls,
 scroll over a uniquely identified element, replace writable fields and use
@@ -306,8 +329,12 @@ An interrupted workflow retains confirmed stages in the current session.
 Use **从未完成的阶段继续委派** or say “继续委派” and review the remaining
 plan. Completed stages are skipped. If the incomplete stage may already
 have pressed a control or written text, review it manually. Freefall blocks
-replay in that case. A new approved delegation replaces the checkpoint.
-Closing Live discards the checkpoint.
+replay and new delegations in that case. After verifying or completing the
+entire stage yourself, choose **核对可能已执行的阶段** and confirm. That
+marks just this stage complete. Review and resume the remaining plan
+separately. The model cannot mark a stage manually completed. A transport
+failure before the first command permits one fresh planning attempt per
+stage. It may incur an extra request. Closing Live discards the checkpoint.
 
 **视觉辅助** is off by default. Enable it only with an image-capable planner.
 It allows the app to send the current screenshot to that planner for visual
@@ -403,7 +430,7 @@ use an offline planner. The credential tests use a simulated vault.
 ```powershell
 & ./clients/windows/desktop/test-voice.ps1
 $env:FREEFALL_WINDOWS_E2E = "1"
-.venv/Scripts/python.exe -B -m pytest -p no:cacheprovider tests/test_desktop.py tests/test_desktop_actions.py tests/test_desktop_workflows.py tests/test_desktop_guide.py tests/test_desktop_live.py tests/test_desktop_automation.py tests/test_desktop_env.py tests/test_desktop_keys.py tests/test_desktop_library.py tests/test_window_session.py
+.venv/Scripts/python.exe -B -m pytest -p no:cacheprovider tests/test_desktop.py tests/test_desktop_actions.py tests/test_desktop_workflows.py tests/test_desktop_parity.py tests/test_desktop_guide.py tests/test_desktop_live.py tests/test_desktop_automation.py tests/test_desktop_env.py tests/test_desktop_keys.py tests/test_desktop_library.py tests/test_window_session.py
 ```
 
 To exercise installed applications, build the desktop client first and

@@ -1,5 +1,6 @@
 """Native Windows microphone. Fixed PCM buffers stay alive until waveInReset."""
 
+from collections import deque
 import asyncio
 import ctypes as c
 from ctypes import wintypes as w
@@ -95,3 +96,70 @@ async def microphone(device=None):
         for h in headers:
             mm.waveInUnprepareHeader(handle, c.byref(h), size)
         mm.waveInClose(handle)
+
+
+
+class Player:
+    """Asynchronous waveOut. Only the Live event loop owns the native headers."""
+
+    # Providers may synthesize faster than playback. Bound both time and header
+    # count. Overflow abandons the utterance rather than delaying a barge-in.
+    limit = RATE * 2 * 15
+    max_headers = 1024
+
+    def __init__(self, device=None):
+        self.mm = device or c.WinDLL("winmm")
+        self.handle = w.HANDLE()
+        self.pending = deque()
+        self.queued = 0
+        self.closed = False
+        fmt = Format(1, 1, RATE, RATE * 2, 2, 16, 0)
+        self._check(self.mm.waveOutOpen(c.byref(self.handle), w.UINT(WAVE_MAPPER), c.byref(fmt), 0, 0, 0))
+
+    @staticmethod
+    def _check(code):
+        if code:
+            raise RuntimeError(f"Windows 播放设备不可用（MMRESULT {code}）")
+
+    def _release(self):
+        header, _ = self.pending[0]
+        self._check(self.mm.waveOutUnprepareHeader(self.handle, c.byref(header), c.sizeof(header)))
+        self.queued -= header.length
+        self.pending.popleft()
+
+    def write(self, pcm):
+        if self.closed or len(pcm) % 2:
+            raise ValueError("无效的 PCM16 语音流")
+        if not pcm:
+            return
+        while self.pending and self.pending[0][0].flags & WHDR_DONE:
+            self._release()
+        if self.queued + len(pcm) > self.limit or len(self.pending) >= self.max_headers:
+            raise RuntimeError("实时语音播放积压")
+        data = c.create_string_buffer(pcm)
+        header = Header(c.addressof(data), len(pcm))
+        self._check(self.mm.waveOutPrepareHeader(self.handle, c.byref(header), c.sizeof(header)))
+        self.pending.append((header, data))
+        self.queued += len(pcm)
+        self._check(self.mm.waveOutWrite(self.handle, c.byref(header), c.sizeof(header)))
+
+    def flush(self):
+        if self.closed:
+            return
+        self._check(self.mm.waveOutReset(self.handle))
+        while self.pending:
+            self._release()
+
+    def close(self):
+        if not self.closed:
+            try:
+                self.flush()
+            finally:
+                self.closed = True
+                self._check(self.mm.waveOutClose(self.handle))
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        self.close()

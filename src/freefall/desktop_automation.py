@@ -36,7 +36,7 @@ class Controls(ElementStore):
                 self.display = self.source.target.display
                 self.revision = getattr(self.source, "revision", 0)
             d = self.display
-            first = self.latest is None
+            first = not self.received
             started = time.monotonic()
             # One bounded second look for fast initial reads. Publish only
             # the final snapshot so concurrent callers never see interim ids.

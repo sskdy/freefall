@@ -150,6 +150,11 @@ def prepare(data):
     if not isinstance(partners, list) or len(partners) >= MAX_WINDOWS or (partners and not (realtime and background)):
         raise ValueError("协作窗口仅适用于 Live 后台操作，且不能超出共享上限")
     partners = [WindowId.parse(item) for item in partners]
+    overview, native_voice = data.get("overview", False), data.get("native_voice", False)
+    if type(overview) is not bool or (overview and not partners):
+        raise ValueError("联合画面需要明确选择多个协作窗口")
+    if type(native_voice) is not bool or (native_voice and not model):
+        raise ValueError("原生语音播放需要实时模型")
     if partners and len({item.hwnd for item in [window, *partners]}) != len(partners) + 1:
         raise ValueError("不能重复选择同一个窗口")
     if window and live:
@@ -180,9 +185,9 @@ def prepare(data):
     authorization = data.get("authorization")
     if authorization is not None and (
         not isinstance(authorization, str) or authorization not in AUTHORIZATION or navigation
-        or not background or realtime or app_scope or data.get("uia") is not True
+        or not background or app_scope or data.get("uia") is not True
     ):
-        raise ValueError("任务授权仅适用于本次单窗口后台操作")
+        raise ValueError("任务授权仅适用于本次明确指定的后台窗口")
     decision = data.get("decision_provider", "")
     if decision == "":
         decision = spec
@@ -208,6 +213,7 @@ def prepare(data):
     args.instant = None
     args.window = window
     args.partners = partners
+    args.overview, args.native_voice = overview, native_voice
     args.background = background
     args.realtime = realtime
     args.live_model = model
@@ -246,7 +252,9 @@ class Desktop:
         self.long_hint = ""
         self.controls = self.query = None
         self.active_window = 1
-        self.cancel_job = self.resume_job = None
+        self.cancel_job = self.resume_job = self.review_job = None
+        self.native_voice = self.overview = False
+        self.authorization = None
         self.session = None
         self.targets = []
         self.speech = asyncio.Queue(maxsize=1)
@@ -311,6 +319,9 @@ class Desktop:
     def receive(self, message):
         if not isinstance(message, dict) or message.get("stop") is True:
             self.stop()
+        elif message.get("review_job") is True:
+            if self.review_job and not self.pending:
+                self.review_job()
         elif message.get("resume_job") is True:
             if self.resume_job and not self.pending:
                 self.resume_job()
@@ -485,6 +496,9 @@ class Desktop:
             return await write_answer(self, data)
         args, cfg = prepare(data)
         self.microphone = data.get("microphone")
+        self.overview = args.overview
+        self.native_voice = args.native_voice
+        self.authorization = args.authorization
         if data.get("replay") and (args.live or args.realtime or args.guide):
             raise ValueError("历史任务仅支持预演")
         if (data.get("long_memory") is True or data.get("archive") is True) and (
@@ -556,10 +570,16 @@ class Desktop:
             if args.partners:
                 mode = "跨窗口协作"
                 scope = f"共 {len(args.partners) + 1} 个窗口，每次仅共享当前窗口，切换需确认，模型会保留之前的上下文"
+            if args.overview:
+                scope = f"持续共享全部 {len(args.partners) + 1} 个所选窗口。主画面可操作，其他窗口为只读缩略图。"
+            if args.native_voice:
+                sharing += "，播放实时模型返回的原声"
             if args.background:
                 sharing += "，可查询窗口控件名称和位置"
             if args.vision:
                 sharing += f"。开启视觉辅助后，定位、核验和委派时也会向 {cfg.provider} 发送当前画面"
+                if args.authorization in ("smart", "task"):
+                    sharing += "。低风险控件导航也将向该模型发送当前画面和操作上下文进行复核，可能额外计费"
             prompt = (
                 f"Live {mode} · {args.live_model or cfg.provider}\n{scope} · {sharing}。"
                 f"\n最长 {cfg.max_seconds:g} 秒，连按两次 Esc 结束。"
@@ -571,12 +591,16 @@ class Desktop:
         if args.realtime:
             if args.background:
                 prompt += "仅限控件操作和窗口内滚动。"
-            prompt += "每一步都需确认。说话可撤销待确认的操作。"
+            if args.authorization not in ("smart", "task"):
+                prompt += "每一步都需确认。"
+            prompt += "说话可撤销待确认的操作。"
+            if args.overview and args.authorization == "task":
+                prompt += "允许在已确认的委派计划中自动切换初始窗口。"
         if args.application_scope:
             prompt += app_disclosure
         if args.navigation or args.authorization in ("smart", "task"):
             extra = "、选择列表行及展开或收起树节点" if args.authorization == "task" else ""
-            prompt += f"本次仅在该窗口允许滚动、低风险标签切换{extra}。写入、提交仍需逐项确认。"
+            prompt += f"本次仅在已选窗口允许滚动、低风险标签切换{extra}。写入、提交仍需逐项确认。"
         elif args.authorization:
             prompt += "每次输入和滚动均需单独确认。"
         if args.smart and not args.instant:

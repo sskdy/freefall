@@ -82,7 +82,9 @@ namespace Freefall
         bool Realtime { get { return IsRealtime(SelectedMode); } }
         string LiveModel { get { return Realtime ? Get<TextBox>("LiveModel").Text.Trim() : ""; } }
         bool Cloud { get { return LiveModel.Length != 0; } }
-        bool writing;
+        bool writing, nativeStreaming;
+        bool Overview { get { return SelectedMode == Mode.Workspace && Get<CheckBox>("Overview").IsChecked == true; } }
+        bool NativeVoice { get { return Cloud && Get<CheckBox>("NativeVoice").IsChecked == true; } }
         bool Background { get { return writing || SelectedMode == Mode.Background || (Realtime && !Guide && !Drive); } }
         bool Private { get { return shareOne.IsChecked == true; } }
         bool AppScope { get { return Background && SelectedMode != Mode.Workspace && Get<CheckBox>("AppScope").IsChecked == true; } }
@@ -180,6 +182,13 @@ namespace Freefall
             windows = Get<ComboBox>("Windows");
             partners = Get<ListBox>("Partners");
             partners.SelectionChanged += delegate { Refresh(); };
+            foreach (string name in new[] { "Overview", "NativeVoice" }) {
+                Get<CheckBox>(name).Checked += delegate { Refresh(); };
+                Get<CheckBox>(name).Unchecked += delegate { Refresh(); };
+            }
+            Btn("ReviewJob").Click += delegate {
+                if (worker != null) worker.Send(new { review_job = true });
+            };
             Btn("ResumeJob").Click += delegate {
                 if (worker != null) worker.Send(new { resume_job = true });
             };
@@ -240,6 +249,8 @@ namespace Freefall
             mode.SelectionChanged += delegate {
                 Get<CheckBox>("AppScope").IsChecked = false;
                 partners.UnselectAll();
+                Get<CheckBox>("Overview").IsChecked = false;
+                Get<CheckBox>("NativeVoice").IsChecked = false;
                 Get<ComboBox>("Authorization").SelectedIndex = 0;
                 if (Background) shareOne.IsChecked = true;
                 if (Drive) shareOne.IsChecked = false;
@@ -525,7 +536,10 @@ namespace Freefall
             Visible("Smart", (Drive || Background) && !LocalOnly && !Demo);
             Visible("AppScope", Background && SelectedMode != Mode.Workspace);
             Get<CheckBox>("AppScope").IsEnabled = editable;
-            Visible("Authorization", Background && !Realtime && !AppScope);
+            Visible("Authorization", Background && !AppScope);
+            Get<ComboBox>("Authorization").IsEnabled = editable;
+            Visible("NativeVoice", Cloud);
+            Get<CheckBox>("Speak").IsEnabled = !NativeVoice;
             Visible("DecisionModel", (Drive || Background) && !Realtime && !LocalOnly && !Demo &&
                 Get<CheckBox>("Smart").IsChecked == true);
             Btn("PolishReply").IsEnabled = editable && !Demo && !LocalOnly;
@@ -565,10 +579,11 @@ namespace Freefall
             Get<TextBlock>("Disclosure").Text = LocalOnly ?
                 "仅在本地解析指令并截取" + scope + "。不调用模型。无法识别时停止，实际操作仍需授权。" :
                 Realtime && Background ?
-                (Cloud ? LiveModel + " · 持续发送麦克风原声、当前窗口画面和控件信息。新窗口需要单独授权。" +
-                    (workspace ? "按上方编号切换，每次切换需授权。" : "") +
+                (Cloud ? LiveModel + " · 持续发送麦克风原声、当前窗口画面和控件信息。" +
+                    (Overview ? "全部所选窗口同时可见，任务授权可按确认的委派计划自动切换。" :
+                        workspace ? "按上方编号切换，每次切换需授权。" : "新窗口需要单独授权。") +
                     (Demo ? "选择规划模型后可委派任务。" : "复杂任务经授权后交给 " + models.Text + "。") +
-                    "每步需确认，重新说话可取消待确认操作，连按两次 Esc 停止。" : "请填写实时模型，并选择要操作的窗口。") :
+                    "写入和按钮操作需确认，重新说话可取消待确认操作，连按两次 Esc 停止。" : "请填写实时模型，并选择要操作的窗口。") :
                 Realtime ?
                 (Cloud ? LiveModel + " · 持续发送麦克风原声和" + scope + "的变化画面。" :
                  models.Text + " · 本地持续听写，逐句发送文字和" + scope + "的截图。") +
@@ -598,7 +613,7 @@ namespace Freefall
 
         void Speak(string text)
         {
-            if (Get<CheckBox>("Speak").IsChecked != true || String.IsNullOrWhiteSpace(text)) return;
+            if (nativeStreaming || NativeVoice || Get<CheckBox>("Speak").IsChecked != true || String.IsNullOrWhiteSpace(text)) return;
             if (spokenChars + text.Length > ReplyBudget) return;
             spokenChars += text.Length;
             Narrate(text);
@@ -670,7 +685,8 @@ namespace Freefall
                 var request = new { text = Demo ? "Demo" : input.Text.Trim(), provider = models.Text.Trim(),
                                     application_scope = AppScope, local_only = LocalOnly,
                                     smart = !Realtime && !LocalOnly && (Drive || Background) && Get<CheckBox>("Smart").IsChecked == true,
-                                    authorization = Background && !Realtime && !AppScope ?
+                                    overview = Overview, native_voice = NativeVoice,
+                                    authorization = Background && !AppScope ?
                                         (string)((ComboBoxItem)Get<ComboBox>("Authorization").SelectedItem).Tag : null,
                                     decision_provider = Get<TextBox>("DecisionProvider").Text.Trim(),
                                     memory = Memory && !LocalOnly, history = !LocalOnly && Memory && history != null ? history.Request(mode.SelectedIndex) : null,
@@ -718,6 +734,9 @@ namespace Freefall
             {
                 if (Realtime) {
                     speech.Dispose();
+                    nativeStreaming = false;
+                    Visible("JobProgress", false);
+                    Visible("ReviewJob", false);
                     Visible("OnAir", false);
                     Visible("ResumeJob", false);
                     Visible("StopJob", false);
@@ -814,12 +833,27 @@ namespace Freefall
                     buddy.Label("Live · 窗口 " + (activeWindow + 1));
                     break;
                 case "job":
+                    Visible("ReviewJob", msg.ContainsKey("needs_review") && (bool)msg["needs_review"]);
+                    Visible("JobProgress", true);
+                    var meter = Get<ProgressBar>("JobMeter");
+                    meter.IsIndeterminate = !msg.ContainsKey("total") && (string)msg["state"] == "running";
+                    if (msg.ContainsKey("total")) {
+                        meter.Maximum = (int)msg["total"];
+                        meter.Value = (int)msg["completed"];
+                    } else if ((string)msg["state"] == "done") meter.Value = meter.Maximum;
+                    Get<TextBlock>("JobLabel").Text = text;
                     Visible("ResumeJob", msg.ContainsKey("resumable") && (bool)msg["resumable"]);
                     Visible("StopJob", (string)msg["state"] == "running");
                     Record(text);
                     buddy.Label(text);
                     break;
+                case "playback":
+                    nativeStreaming = false;
+                    Record(text);
+                    Status(text);
+                    break;
                 case "listening":
+                    nativeStreaming = msg.ContainsKey("native_voice") && (bool)msg["native_voice"];
                     Visible("OnAir", true);
                     tray.Text = "Freefall · Live 麦克风和屏幕共享中";
                     Status("Live · 正在聆听 · 连按两次 Esc 停止");

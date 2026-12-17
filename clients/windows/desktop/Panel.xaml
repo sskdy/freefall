@@ -57,6 +57,8 @@
           </Grid>
         </Border>
         <StackPanel Name="Streaming" Visibility="Collapsed" Margin="0,14,0,12">
+          <CheckBox Name="NativeVoice" Visibility="Collapsed" Content="播放 Live 模型原声 · 实时打断，建议佩戴耳机"
+                    Margin="0,0,0,8" ToolTip="使用默认扬声器播放实时语音，跳过下方的文字朗读。"/>
           <TextBlock Text="Live 实时模型" FontWeight="SemiBold"/>
           <TextBox Name="LiveModel" Margin="0,8,0,4" Padding="8,6" MaxLength="160"
                    AutomationProperties.Name="实时模型"/>
@@ -144,6 +146,8 @@
           <TextBlock Name="PartnerHint" TextWrapping="Wrap" FontSize="13"/>
           <ListBox Name="Partners" SelectionMode="Multiple" MaxHeight="110" Margin="0,6,0,4"
                    AutomationProperties.Name="其他协作窗口" ScrollViewer.HorizontalScrollBarVisibility="Disabled"/>
+          <CheckBox Name="Overview" Content="联合画面 · 持续共享所有已选窗口的画面" Margin="0,5,0,5"
+                    ToolTip="当前窗口保持原坐标，其余窗口为只读缩略图。任务授权允许按已确认计划切换窗口。"/>
           <TextBlock Name="ScopeList" FontSize="12" TextWrapping="Wrap" Foreground="#5A606C"/>
         </StackPanel>
         <ComboBox Name="Recent" Visibility="Collapsed" MaxDropDownHeight="140" Padding="6" Margin="0,0,0,12"
@@ -170,6 +174,12 @@
             </DockPanel>
           </StackPanel>
         </Expander>
+          <ComboBox Name="Authorization" Margin="0,8,0,0" Padding="7" SelectedIndex="0"
+                    AutomationProperties.Name="本次后台授权">
+            <ComboBoxItem Tag="cautious" Content="谨慎 · 每次输入和滚动都确认"/>
+            <ComboBoxItem Tag="smart" Content="智能 · 允许滚动和低风险标签切换"/>
+            <ComboBoxItem Tag="task" Content="任务授权 · 还允许低风险列表选择和树节点展开收起"/>
+          </ComboBox>
         <StackPanel Name="ExecutionOptions" Margin="0,12,0,0">
           <WrapPanel>
             <CheckBox Name="LocalOnly" Content="仅本地指令" FontSize="13" VerticalAlignment="Center"
@@ -182,12 +192,6 @@
             <TextBox Name="DecisionProvider" MaxLength="160" Padding="6" AutomationProperties.Name="核验模型"
                      ToolTip="填写支持图片的 vendor:model，留空沿用规划模型。可能产生额外费用。"/>
           </DockPanel>
-          <ComboBox Name="Authorization" Margin="0,8,0,0" Padding="7" SelectedIndex="0"
-                    AutomationProperties.Name="本次后台授权">
-            <ComboBoxItem Tag="cautious" Content="谨慎 · 每次输入和滚动都确认"/>
-            <ComboBoxItem Tag="smart" Content="智能 · 允许滚动和低风险标签切换"/>
-            <ComboBoxItem Tag="task" Content="任务授权 · 还允许低风险列表选择和树节点展开收起"/>
-          </ComboBox>
           <ComboBox Name="QuickCommands" Visibility="Collapsed" Margin="0,8,0,0" Padding="7" SelectedIndex="0"
                     AutomationProperties.Name="本地指令示例">
             <ComboBoxItem Content="选择指令填入输入框，核对后再开始" />
@@ -210,6 +214,11 @@
       </StackPanel>
       <TextBlock Name="OnAir" Foreground="#B82644" FontWeight="SemiBold" Margin="0,12,0,0"
                  Text="● Live · 麦克风和屏幕共享中" Visibility="Collapsed"/>
+      <StackPanel Name="JobProgress" Visibility="Collapsed" Margin="0,10,0,0">
+        <TextBlock Name="JobLabel" TextWrapping="Wrap" MaxHeight="75"/>
+        <ProgressBar Name="JobMeter" Height="5" Margin="0,6,0,0" Foreground="#DE4619"/>
+      </StackPanel>
+      <Button Name="ReviewJob" Visibility="Collapsed" Margin="0,8,0,0" Content="核对可能已执行的阶段"/>
       <Button Name="ResumeJob" Visibility="Collapsed" Margin="0,8,0,0" Content="从未完成的阶段继续委派"/>
       <Button Name="StopJob" Visibility="Collapsed" Margin="0,8,0,0" Content="停止委派任务，保留 Live"/>
       <StackPanel Name="Consent" Visibility="Collapsed" Margin="0,15,0,0">

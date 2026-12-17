@@ -751,7 +751,14 @@ async def _run_async(args, cfg: Config, *, desktop=None) -> int:
     elif streaming:
         from .live import make_backend as make_live_backend
 
-        provider = make_live_backend(streaming, cfg, silence_ms=cfg.live_silence_ms)
+        live_options = {}
+        if getattr(args, "native_voice", False):
+            from .live import LIVE_VENDORS
+
+            # Gemini always streams audio. OpenAI and Qwen must request it.
+            if LIVE_VENDORS[split_spec(streaming)[0]] in ("qwen", "openai"):
+                live_options["speak"] = True
+        provider = make_live_backend(streaming, cfg, silence_ms=cfg.live_silence_ms, **live_options)
     else:
         provider = get_provider(cfg.provider, cfg)
     decider_spec = cfg.decider

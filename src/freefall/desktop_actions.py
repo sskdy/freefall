@@ -300,6 +300,11 @@ class DesktopGate(SafetyGate):
     def __init__(self, *args, navigation=False, authorization=None, **kwargs):
         super().__init__(*args, **kwargs)
         self.authorization = authorization or ("smart" if navigation else None)
+        self.visual_check = None
+
+    def verify_navigation_with(self, decider):
+        self.visual_check = SafetyGate(DesktopDecider(decider), threshold=self.threshold, timeout_s=self.timeout_s,
+                                       mode=self.mode, levels=self.levels, platform=self.platform, fast_path=False)
 
     async def assess(self, cmd, frame=None, context="", **kwargs):
         result = await super().assess(cmd, frame, context, **kwargs)
@@ -321,6 +326,17 @@ class DesktopGate(SafetyGate):
             and not self.held and not kwargs.get("held") and result.risk is not None
             and result.backend == getattr(self.decider, "name", None)
         ):
+            # Only eligible low-risk controls reach the optional second check.
+            # A failed cloud call must never silently degrade to local approval.
+            if self.visual_check:
+                if not frame:
+                    return Verdict("confirm", "缺少当前画面")
+                checked = await self.visual_check.assess(cmd, frame, context, **kwargs)
+                if checked.action != "allow":
+                    return checked
+                if checked.risk is None or checked.backend != self.visual_check.decider.name:
+                    return Verdict("confirm", "未能核验导航操作")
+                return checked
             return result
         return Verdict("confirm", "操作需要单独授权")
 

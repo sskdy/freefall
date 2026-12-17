@@ -315,6 +315,10 @@ def test_live_window_with_native_controls(monkeypatch, tmp_path):
                     await asyncio.sleep(0.05)
             assert (await act("textfield", operation="type", text="移动后输入"))["ok"]
             assert gui.GetWindowText(edit) == "移动后输入"
+            gui.SendMessage(edit, c.EM_SETSEL, 2, 3)
+            inserted = await act("textfield", operation="insert", text="并")
+            assert inserted["ok"], inserted
+            assert gui.GetWindowText(edit) == "移动并输入"
             await backend.close()
             await asyncio.Event().wait()
 
@@ -322,7 +326,7 @@ def test_live_window_with_native_controls(monkeypatch, tmp_path):
         ui = Desktop(respond)
         request = dict(WINDOW_LIVE, window=asdict(target))
         assert asyncio.run(asyncio.wait_for(ui.run(request), 12)) == 0
-        assert len(approvals) == 5
+        assert len(approvals) == 6
 
 
 @desktop_only
@@ -383,8 +387,8 @@ def test_pattern_driven_third_party_controls(tmp_path):
 
 
 @desktop_only
-@pytest.mark.parametrize("routed", [False, True])
-def test_cross_window_delegate_isolated_live_session(monkeypatch, tmp_path, routed):
+@pytest.mark.parametrize("routed,overview", [(False, False), (True, False), (True, True)])
+def test_cross_window_delegate_isolated_live_session(monkeypatch, tmp_path, routed, overview):
     import win32con as c
     import win32gui as gui
 
@@ -397,10 +401,12 @@ def test_cross_window_delegate_isolated_live_session(monkeypatch, tmp_path, rout
     planner = FakeProvider()
     monkeypatch.setattr("freefall.live.make_backend", lambda *a, **kw: backend)
     monkeypatch.setattr("freefall.providers.get_provider", lambda *a, **kw: planner)
-    frames, scopes, states = [], [], []
+    frames, scopes, states, prompts = [], [], [], []
     send_frame = backend.send_frame
 
     async def capture_frame(frame, note=""):
+        if overview:
+            assert frame.width > frame.display.width_pt
         frames.append(frame.display.display_id)
         return await send_frame(frame, note)
 
@@ -413,6 +419,7 @@ def test_cross_window_delegate_isolated_live_session(monkeypatch, tmp_path, rout
                 if event["type"] == "job":
                     states.append(event["state"])
                 if event["type"] == "confirm":
+                    prompts.append(event)
                     ui.receive(dict(id=event["id"], allow=True))
                 elif event["type"] == "uia":
                     send = (a, b)[ui.active_window - 1]
@@ -454,9 +461,13 @@ def test_cross_window_delegate_isolated_live_session(monkeypatch, tmp_path, rout
 
             monkeypatch.setattr("freefall.desktop_live.microphone", audio)
             ui = Desktop(respond)
-            request = dict(WINDOW_LIVE, window=asdict(first[0]), partners=[asdict(second[0])], provider="ollama:vision")
+            request = dict(WINDOW_LIVE, window=asdict(first[0]), partners=[asdict(second[0])], provider="ollama:vision",
+                           overview=overview, authorization="task" if overview else None)
             assert asyncio.run(asyncio.wait_for(ui.run(request), 12)) == 0
             assert scopes == ([2, 1, 2] if routed else [2]) and frames[0] == first[0].hwnd
+            if overview:
+                assert len([p for p in prompts if p["text"].startswith("切换到窗口")]) == 1
+                assert len([p for p in prompts if p["action"]]) == 2
 
 
 @desktop_only
@@ -909,3 +920,20 @@ def test_answer_write_revalidates_selection(decision, expected):
         assert (result == 0) == (decision == "approve"), events[-1]
         assert gui.GetWindowText(edit) == expected
         assert not any(e["type"] == "action" for e in events)
+
+
+
+@desktop_only
+def test_live_pcm_output_device_drains_silence():
+    import time
+    from freefall.audio.winmm import Player, WHDR_DONE, RATE, BLOCK_MS
+
+    with Player() as player:
+        player.write(bytes(RATE * 2 * BLOCK_MS // 1000))
+        deadline = time.monotonic() + 2
+        while not player.pending[0][0].flags & WHDR_DONE and time.monotonic() < deadline:
+            time.sleep(0.01)
+        assert player.pending[0][0].flags & WHDR_DONE
+        player.write(bytes(RATE * 2 * BLOCK_MS // 1000))
+        player.flush()
+        assert not player.pending
