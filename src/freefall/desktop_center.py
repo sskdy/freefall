@@ -65,7 +65,11 @@ def enforce(data, windows, *, drive=False, relaxed=False):
         raise ValueError("隐私设置只允许本地语音")
     if policy.get("strict") and relaxed:
         raise ValueError("隐私设置要求逐步确认，请关闭自动授权和智能核验")
-    if (policy.get("window") or excluded) and (not windows or data.get("application_scope")):
+    if data.get("mask") is True and drive and not windows:
+        raise ValueError("隐私遮蔽仅限预演或指导")
+    if (policy.get("window") or excluded and data.get("mask") is not True) and not windows:
+        raise ValueError("隐私设置要求明确选择窗口，禁止整屏或进程共享")
+    if (policy.get("window") or excluded) and (data.get("application_scope") or data.get("canvas")):
         raise ValueError("隐私设置要求明确选择窗口，禁止整屏或进程共享")
     names = {x.strip().casefold() for x in excluded}
     if names and any(process_name(w) in names for w in windows):

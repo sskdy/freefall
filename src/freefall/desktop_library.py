@@ -250,6 +250,7 @@ class Journal:
             "控制" if args.live else "指导" if args.guide else "预演"
         )
         self.title = "Live" if args.realtime else clean(args.text)
+        self.remote = bool(getattr(args, "brain_url", ""))
         self.live = args.realtime
         self.steps = []
         self.status = "error"
@@ -284,5 +285,5 @@ class Journal:
                 title=self.title, mode=self.mode, status=self.status, steps=steps,
                 seconds=round(time.monotonic() - self.start, 2), replayable=not self.live,
             ))
-        if self.memory and not self.live and not self.replay and self.status in {"done", "asked"}:
+        if self.memory and not self.remote and not self.live and not self.replay and self.status in {"done", "asked"}:
             self.library.write("recent", dict(title=self.title), self.model, self.app)

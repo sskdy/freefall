@@ -984,3 +984,74 @@ def test_summon_inserts_at_caret_without_erasing_neighbors():
         assert send("remember") == {"length": 0}
         assert send("insert", text="中").get("verified")
         assert gui.GetWindowText(edit) == "左中右"
+
+
+@desktop_only
+def test_application_canvas_and_private_preview():
+    import base64
+    import io
+    import win32con as c
+    import win32gui as gui
+    from PIL import Image
+    from freefall.desktop_scope import preview, siblings
+    from freefall.window_session import bind
+
+    with fixture_windows(modal=True) as (root, cover, edit, button, popup):
+        gui.ShowWindow(cover, c.SW_HIDE)
+        gui.ShowWindow(popup, c.SW_SHOWNOACTIVATE)
+        assert {t.identity.hwnd for t in siblings(bind(root))} >= {root.hwnd, popup}
+        jpg = preview(dict(window=asdict(root), canvas=True))
+        image = Image.open(io.BytesIO(base64.b64decode(jpg)))
+        assert image.width >= 310 and image.height >= 180
+        assert image.getpixel((5, 160)) == (0, 0, 0)
+
+
+@desktop_only
+@pytest.mark.parametrize("allow", [False, True])
+def test_remote_window_action_is_bound_to_local_table(monkeypatch, tmp_path, allow):
+    from brain_host import as_brain_host
+    from websockets.asyncio.server import serve
+    from freefall.desktop import Desktop
+    from freefall.desktop_remote import send
+    import win32con as c
+    import win32gui as gui
+
+    as_brain_host(monkeypatch, "windows")
+    monkeypatch.setenv("FREEFALL_DATA_DIR", str(tmp_path))
+    seen = []
+
+    async def socket(ws):
+        await ws.recv()
+        await send(ws, "session.created", provider="test")
+        table = json.loads(await ws.recv())["data"]
+        assert "do-not-share" not in json.dumps(table)
+        row = next(e for e in table["elements"] if e.get("title") == "Check")
+        await ws.recv()
+        await ws.recv()
+        ref = dict(n=row["n"], table=table["table"])
+        await send(ws, "computer.commands", cmds=[dict(mode="background", cmd_id="one", frame_seq=1,
+                   element=ref, line=f"press #{row['n']}")])
+        async for raw in ws:
+            if isinstance(raw, str) and json.loads(raw)["type"] == "computer.command.results":
+                seen.append(json.loads(raw)["data"]["results"][0]["ok"])
+                if allow:
+                    await send(ws, "task.updated", origin="user", state="done")
+                return
+
+    with fixture_windows() as (target, cover, editor, button), native_controls(target) as rpc:
+        def respond(event):
+            if event["type"] == "confirm":
+                ui.receive({"id": event["id"], "allow": allow or not event["action"]})
+        ui = Desktop(respond)
+
+        async def control(**kwargs):
+            return await asyncio.to_thread(rpc, **kwargs)
+        ui.automation = control
+
+        async def run():
+            async with serve(socket, "127.0.0.1", 0) as server:
+                url = f"ws://127.0.0.1:{server.sockets[0].getsockname()[1]}"
+                await ui.run(dict(REQUEST, window=asdict(target), uia=True, brain_url=url))
+        asyncio.run(asyncio.wait_for(run(), 12))
+        assert seen == [allow]
+        assert bool(gui.SendMessage(button, c.BM_GETCHECK, 0, 0)) == allow

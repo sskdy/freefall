@@ -613,7 +613,7 @@ class Stream:
                         agent.speak = True
                     except (OSError, RuntimeError):
                         self.disable_playback()
-                await agent.start(system=agent.system + scope + getattr(self.ui, "recovery", ""), tools=agent.tools)
+                await agent.start(system=agent.system + scope + self.ui.session_hint(), tools=agent.tools)
             self.ui.send(dict(type="listening", local=False, native_voice=agent.speak))
             mic = asyncio.create_task(self.audio())
             done, _ = await asyncio.wait([mic, *agent.loops], return_when=asyncio.FIRST_COMPLETED)
@@ -644,12 +644,9 @@ async def local_turns(ui, options):
         store = TaskStore(":memory:")
         try:
             brain = Brain(**{**options, "tasks": store})
-            if getattr(ui, "recovery", ""):
-                brain.hints.append(ui.recovery)
-                brain.private_hints.append(ui.recovery)
-            if ui.long_hint:
-                brain.hints.append(ui.long_hint)
-                brain.private_hints.append(ui.long_hint)
+            if session_hint := ui.session_hint():
+                brain.hints.append(session_hint)
+                brain.private_hints.append(session_hint)
             if ui.conversation:
                 hint = ui.conversation.hint()
                 if hint:

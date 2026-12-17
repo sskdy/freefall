@@ -34,6 +34,7 @@ namespace Freefall
         public string BrainUrl = "", ExcludedApps = "";
         public bool AllowDrive = true, LocalVoice, RequireWindow, Strict;
         public PlannerProfile[] Profiles = new PlannerProfile[0];
+        public bool? ExcludeInk;
         public bool Tray, Single, Follow, Remember;
         public bool Buddy = true, Draw = true, Exclude = true;
         public int Tolerance, Theme = 2;

@@ -782,7 +782,11 @@ async def _run_async(args, cfg: Config, *, desktop=None) -> int:
     )
 
     try:
-        if window is None:
+        if window is None and desktop is not None and (getattr(args, "screen_index", 0) or getattr(args, "excluded", None)):
+            from .desktop_scope import screen
+
+            backend, display = screen(args, cfg)
+        elif window is None:
             display = pick_display(cfg.display)
             backend = make_backend(args.capture_backend, cfg.exclude_bundle_ids)
         else:
@@ -906,7 +910,10 @@ async def _run_async(args, cfg: Config, *, desktop=None) -> int:
         ),
     )
 
-    if streaming:
+    if getattr(args, "brain_url", ""):
+        from .desktop_remote import RemoteBrain
+        brain = RemoteBrain(**brain_options)
+    elif streaming:
         from .desktop_live import LiveBrain
 
         brain = LiveBrain(**brain_options)
@@ -976,7 +983,7 @@ async def _run_async(args, cfg: Config, *, desktop=None) -> int:
     task_text = args.text
     voice_task = None
     try:
-        if desktop is not None and args.realtime:
+        if desktop is not None and args.realtime and not args.brain_url:
             from .desktop_live import run as listen
 
             async def select_window(index):

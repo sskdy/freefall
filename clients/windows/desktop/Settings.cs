@@ -70,6 +70,7 @@ namespace Freefall
                 Pref<CheckBox>("Follow").IsChecked = options.Follow;
                 Pref<CheckBox>("Draw").IsChecked = options.Draw;
                 Pref<CheckBox>("Exclude").IsChecked = options.Exclude;
+                Pref<CheckBox>("ExcludeInk").IsChecked = options.ExcludeInk ?? options.Exclude;
                 Pref<CheckBox>("Remember").IsChecked = options.Remember;
                 Pref<Slider>("Speed").Value = options.Speed;
                 Pref<Slider>("Tolerance").Value = options.Tolerance;
@@ -138,7 +139,7 @@ namespace Freefall
                             Keys = keys, Tray = Checked("Tray"), Single = Checked("Single"),
                             Theme = Pref<ComboBox>("Theme").SelectedIndex, Tolerance = (int)Pref<Slider>("Tolerance").Value,
                             Buddy = Checked("Buddy"), Follow = Checked("Follow"), Draw = Checked("Draw"),
-                            Remember = Checked("Remember"), Exclude = Checked("Exclude"), Speed = Pref<Slider>("Speed").Value
+                            Remember = Checked("Remember"), Exclude = Checked("Exclude"), ExcludeInk = Checked("ExcludeInk"), Speed = Pref<Slider>("Speed").Value
                         }, Checked("Startup"));
                         ApplyAppearance();
                         if (spec != models.Text) models.Text = spec;
@@ -148,10 +149,13 @@ namespace Freefall
                         Get<CheckBox>("Saved").IsChecked = draft.Saved;
                         if (!options.AllowDrive || options.ExcludedApps != "") ForgetOrigin();
                         if (options.LocalVoice) Silence();
-                        if ((Remote && (Realtime || Drive || Background)) || (!options.AllowDrive && (Drive || Background)))
+                        if ((Remote && SelectedMode == Mode.Workspace) || (!options.AllowDrive && (Drive || Background)))
                             SelectedMode = Mode.Preview;
                         if (Remote) Get<CheckBox>("LocalOnly").IsChecked = false;
-                        if (options.Strict) {
+                        Get<CheckBox>("AppScope").IsChecked = false;
+                        Get<CheckBox>("CanvasScope").IsChecked = false;
+                        Get<CheckBox>("MaskScreen").IsChecked = false;
+                        if (options.Strict || Remote) {
                             Get<CheckBox>("Smart").IsChecked = false;
                             Get<ComboBox>("Authorization").SelectedIndex = 0;
                         }

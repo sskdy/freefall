@@ -1185,7 +1185,12 @@ class Session:
             elements = self.elements if self.target_app and not self.local else None
             resolver = Resolver(ax, grounder, self.ring.newest, chooser=decider, elements=elements)
             agent = LiveAgent(self, backend, resolver, decider, speak=speak)
-            await agent.start()
+            if self.memory:
+                from ..live.agent import LIVE_PROMPT
+
+                await agent.start(system=LIVE_PROMPT + "\n" + memory_hint(self.memory))
+            else:
+                await agent.start()
         except Exception as exc:
             # Say why (no key, a dead proxy) instead of a bare "cannot start".
             # redact() scrubs URL credentials and the proxy passwords in use.

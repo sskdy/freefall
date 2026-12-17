@@ -13,15 +13,31 @@ in Windows Credential Manager.
 **设置 → Brain** defaults to the private worker. To test a separate server,
 run `.venv/Scripts/freefall.exe serve --provider fake:demo` and enter
 `ws://127.0.0.1:8765/v1/session`. Use a trusted WSS endpoint outside
-loopback. Each preview or guide task asks before sending text and frames
-and opens a fresh session. The server chooses its own provider. The app
-does not forward planner keys or local history. The connection log keeps
-the latest 100 events in memory. Clear the URL for Live or desktop control.
+loopback. Preview, guidance, desktop control, background UI Automation
+and Live can use this connection. The demo server only tests the protocol.
+For Live, choose a realtime model and configure its credentials and voice
+policy on the server. The client asks before sharing text, frames, control
+information or microphone audio. It never forwards local planner keys.
+Each input needs local approval and an unchanged target. Remote sessions
+do not support multi-window delegation, expanded permissions, local
+dictation or the auxiliary vision planner. Clear the URL to return to the
+built-in worker. The connection log keeps the latest 100 events in memory.
 
 **设置 → 隐私** controls desktop input, local speech and sharing scope.
-Excluded executable names require selecting individual windows and disable
-remembering the original selection. They cannot hide content embedded in
-an allowed window. Stop sharing from the red indicator or double Escape.
+Select a display or the screen under the pointer. Use **预览共享范围**
+to check a local snapshot before starting. In a multi-window workspace
+this snapshot shows the primary window only. With a window selected, **合成同进程窗口** combines
+up to four visible windows of the same process, including new dialogs
+and other documents. Gaps stay black. This is a read-only view for preview
+and guidance, including Live guidance. Separate processes are excluded.
+
+Excluded executables disable remembering the original selection and
+normally require a single window. For read-only tasks you can opt into
+**遮蔽排除应用后共享屏幕** unless window sharing is mandatory. Masking covers
+top-level window rectangles and cannot protect embedded content, taskbar
+thumbnails, notifications or transient changes. For sensitive material,
+share one allowed window. Assistant and annotation capture settings are
+independent. Stop sharing from the red indicator or double Escape.
 
 ## Desktop preview
 
@@ -120,8 +136,9 @@ Without a configured default the app starts in offline demo mode. Keep
   Automatic tab approval is unavailable with application sharing.
 - **Esc twice** stops a running task. The tray menu also has a stop command.
   Input hooks may miss keys while an elevated application has focus.
-- **只共享一个窗口** limits preview, guide, Live or background to the selected
-  top-level window. Capture follows moves and resizes of the same window.
+- **只共享一个窗口** starts with one selected top-level window. Leave
+  **合成同进程窗口** and application following off to keep that boundary.
+  Capture follows moves and resizes of the same window.
   A change in geometry invalidates old control references. Wait for a stable
   frame and find the control again. A change of owner, minimization, a blank
   frame or a capture timeout stops sharing without falling back to screen capture. Hardware-accelerated apps may return
@@ -303,7 +320,17 @@ in its own tab. **新对话** resets the current conversation only.
   Full-screen requests have their own recent tasks. Each category keeps up
   to 12 entries per scope, each up to 200 characters, with a combined prompt
   limit of 1,500 characters. Live delegates receive scoped memory on approval.
-  Freefall does not inject memory directly into the streaming audio model.
+  Live and independent Brain sessions ask before sharing saved context
+  from the selected local planner profile. The Brain protocol allows up
+  to 2,000 characters total across restored dialogue, transferred messages
+  and memory. When space is tight, it keeps the end of each source.
+  Remote requests are not added to the local planner's recent memory.
+- With **连续追问** enabled, use **下次带入最近 6 条对话** to move final
+  messages between chat, Live and different models. Review the destination
+  and text before sending. This one-shot transfer holds at most six entries
+  of 512 characters each, expires after 30 minutes of inactivity and never
+  transfers action permissions. Turn off continuous follow-up or start
+  **新对话** to clear it.
 - **保存任务历史** stores up to 100 runs with task text, status, duration
   and up to 64 recent steps with available timing measurements. Search by
   text, date, mode or status. **载入预演** copies the original instruction

@@ -226,13 +226,26 @@ def prepare(data):
     args.memory = data.get("memory") is True and not scripted and not model and not data.get("brain_url")
     args.history = data.get("history") if args.memory else None
     args.quiet = True
+    args.draw = data.get("draw", True) is True
+    args.draw_visible = args.draw and data.get("draw_visible") is True and not window
+    args.screen_index = data.get("screen_index", 0)
+    if type(args.screen_index) is not int or args.screen_index < 0:
+        raise ValueError("无效的显示器编号")
+    args.canvas = data.get("canvas", False)
+    if type(args.canvas) is not bool or args.canvas and (not window or live or local_only):
+        raise ValueError("应用多窗口画面只支持选定窗口后的预演与指导")
     args.excluded = enforce(data, [window, *partners] if window else [], drive=live,
                             relaxed=smart or navigation or bool(AUTHORIZATION.get(authorization)))
     args.brain_url = brain_url(data["brain_url"]) if data.get("brain_url") else ""
-    if args.brain_url and (live or realtime or local_only or data.get("replay")):
-        raise ValueError("独立 Brain 仅支持预演和指导，请清空地址后使用本机控制或 Live")
+    if args.brain_url:
+        if smart or navigation or AUTHORIZATION.get(authorization) or local_only or data.get("replay"):
+            raise ValueError("独立 Brain 需要逐步确认，不支持本地指令或历史回放")
+        if partners or vision or (realtime and not model):
+            raise ValueError("独立 Brain 使用服务端实时模型，暂不支持多窗口委派、本地听写或辅助核验")
+        if background and not data.get("uia"):
+            raise ValueError("独立 Brain 后台模式需要本机控件核验")
     cfg = _config_from_args(args)
-    if not local_only and not args.brain_url:
+    if not local_only:
         profile(cfg, data)
     cfg.dry_run = not live
     cfg.confirmations = True
@@ -261,7 +274,7 @@ class Desktop:
         self.conversation = None
         self.annotations = ""
         self.journal = None
-        self.long_hint = ""
+        self.long_hint = self.recovery = self.transfer = ""
         self.controls = self.query = None
         self.active_window = 1
         self.cancel_job = self.resume_job = self.review_job = None
@@ -299,10 +312,18 @@ class Desktop:
         finally:
             self.query = None
 
+    def session_hint(self, limit=None):
+        parts = [part for part in (self.recovery, self.transfer, self.long_hint) if part]
+        if limit and parts:
+            # Reserve room for each authorized source on the bounded wire channel.
+            budget = (limit - len(parts) + 1) // len(parts)
+            parts = [part if len(part) <= budget else "…" + part[-(budget-1):] for part in parts]
+        return "\n".join(parts)
+
     def restore(self, args, cfg, display, provider, brain):
-        if self.long_hint:
-            brain.hints.append(self.long_hint)
-            brain.private_hints.append(self.long_hint)
+        if hint := self.session_hint():
+            brain.hints.append(hint)
+            brain.private_hints.append(hint)
         if not args.memory:
             return
         from .desktop_history import Conversation
@@ -511,14 +532,15 @@ class Desktop:
         from .desktop_health import context
 
         self.recovery = context(data.get("dialogue", [])) if args.realtime else ""
+        self.transfer = context(data.get("transfer", []))
         self.microphone = data.get("microphone")
         self.overview = args.overview
         self.native_voice = args.native_voice
         self.authorization = args.authorization
         if data.get("replay") and (args.live or args.realtime or args.guide):
             raise ValueError("历史任务仅支持预演")
-        if not args.brain_url and (data.get("long_memory") is True or data.get("archive") is True) and (
-            args.local_only or args.live_model or split_spec(cfg.provider)[0] != "fake"
+        if (data.get("long_memory") is True or data.get("archive") is True) and (
+            args.brain_url or args.local_only or args.live_model or split_spec(cfg.provider)[0] != "fake"
         ):
             from .desktop_library import Journal
 
@@ -551,12 +573,31 @@ class Desktop:
 
         self.system_actions = SystemActions(private=args.window is not None)
         self.vision = args.vision
+        if args.canvas:
+            scope = f"同一进程最多 {MAX_WINDOWS} 个可见窗口（含其他文档、新弹窗，按实际位置合成）"
+        elif args.application_scope:
+            scope = "所选应用的活动窗口"
+        elif args.window:
+            scope = "所选窗口"
+        elif args.excluded:
+            scope = "窗口遮蔽后的显示器（无法保护缩略图、通知、内嵌内容或瞬时变化）"
+        else:
+            scope = f"显示器 {args.screen_index}" if args.screen_index else "鼠标所在的显示器"
         if args.brain_url:
-            scope = "所选窗口" if args.window else "整个屏幕"
-            if not await self.ask(f"向 {args.brain_url} 及其配置的模型发送任务文字和{scope}画面？仅预演或指导，不允许输入。"):
+            payload = "任务文字和" + scope + "画面"
+            if args.window and not args.canvas and data.get("uia"):
+                payload += "、控件名称与内容"
+            if args.realtime:
+                payload += "、麦克风原声"
+            if not await self.ask(f"向 {args.brain_url} 及其配置的模型发送{payload}？本机密钥不会转发。"):
                 self.send({"type": "cancelled"})
                 return 1
-        if not args.brain_url and not args.realtime and not args.guide and (args.local_only or args.provider != DEMO):
+        elif (args.canvas or args.excluded and not args.window) and not await self.ask(
+            f"允许向 {args.live_model or cfg.provider} 共享{scope}？"
+        ):
+            self.send({"type": "cancelled"})
+            return 1
+        if not args.canvas and not args.brain_url and not args.realtime and not args.guide and (args.local_only or args.provider != DEMO):
             args.instant = self.local.route(args)
             if not args.instant and args.local_only:
                 raise ValueError("未识别的本地指令，未发送给模型")
@@ -578,15 +619,22 @@ class Desktop:
 
                 if not _vendor_has_key(self.decision_config or cfg, cfg.decider):
                     raise ValueError("请先配置核验模型的 API Key，未开始控制")
-        if self.journal and not args.live_model and not args.instant:
+        if self.journal and not args.instant:
             self.long_hint = await asyncio.to_thread(self.journal.hint, args.window)
+        if not args.instant and (self.transfer or (self.long_hint and (args.live_model or args.brain_url))):
+            destination = args.brain_url or args.live_model or cfg.provider
+            if not await self.ask(f"允许向 {destination} 及其模型附带以下历史背景？不会继承操作授权。\n"
+                                  + self.transfer + "\n" + self.long_hint):
+                self.send({"type": "cancelled"})
+                return 1
         app_disclosure = "共享所选进程的活动窗口及弹窗，包括同一进程内的其他文档。每次仅捕获一个窗口。"
         if args.realtime:
             from .audio.stt import voice_stays_local
 
             if args.live_model and voice_stays_local(cfg):
                 raise ValueError("当前语音隐私设置禁止向云端发送麦克风音频")
-            scope = app_disclosure if args.application_scope else "所选窗口" if args.window else "整个屏幕"
+            if args.application_scope:
+                scope = app_disclosure
             sharing = "持续发送麦克风原声和变化的画面" if args.live_model else "持续本地听写，每次识别完成发送文字与当前画面"
             mode = "单窗口操作" if args.background else "全局控制" if args.live else "指导"
             if args.partners:
@@ -629,7 +677,7 @@ class Desktop:
             prompt += "每次输入和滚动均需单独确认。"
         if args.smart and not args.instant:
             prompt += f"核验模型 {args.decision_provider} 将接收画面与任务上下文，可能额外计费。"
-        source = "本地即时指令" if args.instant else args.live_model or cfg.provider
+        source = "本地即时指令" if args.instant else args.brain_url or args.live_model or cfg.provider
         if args.live and not await self.ask(f"{source} · {prompt}\n{args.text}"):
             self.send({"type": "cancelled"})
             return 1
@@ -701,13 +749,17 @@ class Desktop:
         from .window_session import bind
 
         self.targets = args.targets = [bind(item) for item in [args.window, *args.partners]]
-        if args.application_scope:
+        if args.canvas:
+            from .desktop_scope import ApplicationCapture
+
+            args.capture = ApplicationCapture(args.targets[0])
+        elif args.application_scope:
             self.shown_target = args.window
             args.capture = self.application_capture = WindowCapture(args.targets[0], application=True)
         else:
             args.capture = WindowCapture(args.targets[0])
         try:
-            if data.get("uia") is True:
+            if not args.canvas and data.get("uia") is True:
                 from .desktop_automation import Controls
 
                 self.controls = Controls(self.automation, args.capture.target.display, args.capture)
@@ -758,6 +810,11 @@ async def session(ui, fd):
 
         probes = {"capture": {"屏幕捕获": capture}, "input": {"麦克风权限": probe_input}}.get(first["diagnose"])
         ui.send(dict(type="health", checks=await asyncio.to_thread(report, probes)))
+        return 0
+    if isinstance(first, dict) and first.get("preview_scope") is True:
+        from .desktop_scope import preview
+
+        ui.send(dict(type="preview", jpeg=await asyncio.to_thread(preview, first)))
         return 0
     if isinstance(first, dict) and "accounts" in first:
         from . import accounts

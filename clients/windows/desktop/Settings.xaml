@@ -107,7 +107,8 @@
           <Slider Name="Speed" Minimum="0.5" Maximum="2" TickFrequency="0.25" IsSnapToTickEnabled="True" TickPlacement="BottomRight" Margin="0,8"/>
           <TextBlock Text="{Binding ElementName=Speed,Path=Value,StringFormat=速度 {0}×}"/>
           <CheckBox Name="Draw" Content="允许屏幕标注和控件跟随"/>
-          <CheckBox Name="Exclude" Content="从截图中排除助手与标注（推荐）"/>
+          <CheckBox Name="Exclude" Content="从截图中排除助手（推荐）"/>
+          <CheckBox Name="ExcludeInk" Content="从截图中排除屏幕标注（推荐）"/>
           <CheckBox Name="Remember" Content="用面板快捷键唤起时记住原输入框和选区"/>
           <TextBlock Text="仅在本机暂存 5 分钟。可将选区放入任务草稿，或确认后将文字写回原位置。密码框和无法核实选区的控件会跳过。" Foreground="{DynamicResource Muted}"/>
         </StackPanel></ScrollViewer>
@@ -116,7 +117,7 @@
         <ScrollViewer VerticalScrollBarVisibility="Auto"><StackPanel>
           <TextBlock Text="独立 Brain 服务地址"/>
           <TextBox Name="BrainUrl" MaxLength="512"/>
-          <TextBlock TextWrapping="Wrap" Text="留空自动启动本机私有进程，支持所有模式。独立服务每次任务新建连接，仅支持预演与指导。示例 ws://127.0.0.1:8765/v1/session，远程请使用 wss。"/>
+          <TextBlock TextWrapping="Wrap" Text="留空自动启动本机私有进程，支持所有模式。独立服务支持预演、指导、逐步确认的控制、后台与 Live。多窗口协作和视觉核验使用本机服务。示例 ws://127.0.0.1:8765/v1/session，远程请使用 wss。"/>
           <Button Name="Reconnect" Content="测试连接 / 重新连接"/>
           <TextBlock Name="BrainState" TextWrapping="Wrap"/>
           <TextBlock Text="本次运行的连接日志（不含任务内容）"/>
@@ -132,7 +133,7 @@
           <CheckBox Name="RequireWindow" Content="仅共享明确选择的窗口"/>
           <TextBlock Text="排除应用（每行一个进程文件名，如 secret.exe）"/>
           <TextBox Name="ExcludedApps" AcceptsReturn="True" Height="88" MaxLength="4096" VerticalScrollBarVisibility="Auto"/>
-          <TextBlock TextWrapping="Wrap" Text="指定排除应用后禁用整屏、整进程共享和原选区记忆。共享窗口内嵌内容和手动粘贴的文字仍会发送。"/>
+          <TextBlock TextWrapping="Wrap" Text="设置排除后默认只允许单窗口。预演与指导可手动启用遮蔽整屏，无法遮蔽通知、缩略图或瞬时变化。共享窗口内嵌内容和手动粘贴的文字仍会发送。"/>
           <TextBlock TextWrapping="Wrap" Text="规划与核验模型可能接收任务文字、截图和控件信息。本地听写生成的文字也可能随任务发送。独立 Brain 使用服务端配置的模型。点击共享条停止或连按两次 Esc 可撤销本次共享。"/>
         </StackPanel></ScrollViewer>
       </TabItem>
