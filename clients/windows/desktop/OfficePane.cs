@@ -109,6 +109,23 @@ namespace Freefall
             if ((selection.Type != ShapeSelection && selection.Type != TextSelection) ||
                 selection.ShapeRange.Count != 1 || window.Presentation.ReadOnly != 0) return null;
             dynamic shape = selection.ShapeRange.Item(1);
+            const int Group = 6; // Office.MsoShapeType.msoGroup
+            const int MaxChildren = 32; // Bound cross-process COM calls per read.
+            if (shape.Type == Group) {
+                dynamic children = shape.GroupItems;
+                int count = children.Count;
+                if (count > MaxChildren) return null;
+                object candidate = null;
+                for (int i = 1; i <= count; i++) {
+                    dynamic child = children.Item(i);
+                    if (child.Type == Group) return null;
+                    if (child.HasTextFrame == 0) continue;
+                    if (candidate != null) return null;
+                    candidate = child;
+                }
+                if (candidate == null) return null;
+                shape = candidate;
+            }
             return shape.HasTextFrame != 0 && shape.TextFrame.TextRange.Length <= MaxSelectionChars ? shape : null;
         }
 
@@ -145,9 +162,43 @@ namespace Freefall
             return array == null ? value : array.GetValue(row + array.GetLowerBound(0), col + array.GetLowerBound(1));
         }
 
+        // Excel stores one value at the top-left of a merged range.
+        // Treat the exact merge area as one logical cell, never a TSV grid.
+        static bool ExactMerge(dynamic area, string address)
+        {
+            dynamic first = area.Cells[1, 1];
+            return area.Areas.Count == 1 && area.Address[false, false] == address &&
+                true.Equals(area.MergeCells) && first.MergeArea.Address[false, false] == address &&
+                false.Equals(first.HasArray) && false.Equals(first.HasFormula) &&
+                !area.Parent.Parent.ReadOnly && !area.Parent.ProtectContents;
+        }
+
+        void CaptureMerge(dynamic area)
+        {
+            string address = area.Address[false, false];
+            if (!ExactMerge(area, address)) return;
+            object before = area.Cells[1, 1].Value2;
+            Edit = "cells";
+            Label = "Excel 合并单元格 " + address + " · 单个值";
+            replace = delegate(string text) {
+                dynamic current = window.RangeSelection;
+                if (!Object.ReferenceEquals(sheet, current.Parent) || !ExactMerge(current, address) ||
+                    !Object.Equals(before, current.Cells[1, 1].Value2)) return "stale_target";
+                if (text.IndexOfAny(new[] { '\r', '\n', '\t' }) >= 0) return "range_shape";
+                dynamic first = current.Cells[1, 1];
+                first.Value2 = "'" + text;
+                return !first.HasFormula && Object.Equals(first.Value2, text) ? null : "unverified_value";
+            };
+        }
+
         void CaptureCells()
         {
             dynamic cells = window.RangeSelection;
+            if (cells.Areas.Count != 1) return;
+            if (true.Equals(cells.MergeCells)) {
+                CaptureMerge(cells);
+                return;
+            }
             int rows = cells.Rows.Count, cols = cells.Columns.Count;
             if ((long)rows * cols > MaxCells || rows * cols <= 1 || !Editable(cells)) return;
             string address = cells.Address[false, false];

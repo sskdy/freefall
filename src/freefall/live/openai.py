@@ -111,6 +111,7 @@ class OpenAIRealtimeBackend:
         return {"type": "session.update", "session": session}
 
     async def connect(self, system: str, tools: Sequence[ToolSpec]) -> None:
+        self.close_code = 0
         url = self.url()
         self._cm = connect(
             url,
@@ -195,6 +196,7 @@ class OpenAIRealtimeBackend:
             try:
                 yield json.loads(await self._ws.recv())
             except ConnectionClosed as exc:
+                self.close_code = exc.rcvd.code if exc.rcvd else 1006
                 yield {"type": "error", "error": {"message": f"closed ({exc.code})"}}
                 return
 

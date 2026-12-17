@@ -595,3 +595,55 @@ def test_live_drive_real_gate_recorded_input(offline_live, monkeypatch, allow):
     monkeypatch.setattr("freefall.desktop_live.microphone", audio)
     ui = Desktop(respond)
     assert asyncio.run(asyncio.wait_for(ui.run(dict(DRIVE, vision=True)), 10)) == 0
+
+
+def test_live_disconnect_then_reject_restoring_history(offline_live, monkeypatch, tmp_path):
+    from freefall.desktop import serve
+
+    backend = FakeLiveBackend()
+    monkeypatch.setattr("freefall.live.make_backend", lambda *a, **kw: backend)
+    captured = []
+
+    async def mic():
+        try:
+            captured.append("opened")
+            yield bytes(2400)
+            raise ConnectionResetError()
+        finally:
+            captured.append("closed")
+
+    monkeypatch.setattr("freefall.desktop_live.microphone", mic)
+    request = dict(REQUEST, live_model="qwen:voice")
+    events = []
+
+    async def run():
+        inbox = asyncio.Queue()
+        await inbox.put(dict(seq=1, request=request))
+
+        async def source():
+            while (packet := await inbox.get()) is not None:
+                yield packet
+
+        seq = 1
+
+        def send(event):
+            nonlocal seq
+            events.append(dict(event, seq=seq))
+            if event["type"] == "confirm":
+                inbox.put_nowait(dict(seq=seq, control=dict(id=event["id"], allow=seq == 1)))
+            elif event["type"] == "end":
+                if seq == 1:
+                    seq = 2
+                    inbox.put_nowait(dict(seq=2, request=dict(request, dialogue=[dict(role="user", text="hello")])))
+                else:
+                    inbox.put_nowait(None)
+
+        await serve(send, source(), tmp_path / ".env")
+
+    asyncio.run(asyncio.wait_for(run(), 10))
+    assert captured == ["opened", "closed"]
+    assert [e["recover"] for e in events if e["type"] == "error"] == ["network"]
+    prompts = [e for e in events if e["type"] == "confirm"]
+    assert len(prompts) == 2 and prompts[0]["id"] != prompts[1]["id"]
+    assert "最近" in prompts[1]["text"]
+    assert [e["type"] for e in events if e["seq"] == 2] == ["confirm", "dismiss", "cancelled", "end"]

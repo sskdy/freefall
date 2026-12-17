@@ -13,6 +13,7 @@ namespace Freefall
         SpeechRecognitionEngine engine;
         public string Recognizer;
         public object Microphone;
+        public bool DeviceLost;
         public string InputEngine;
         public string Model, Url, Language;
         Worker capture;
@@ -60,7 +61,9 @@ namespace Freefall
                 int code = await child.Read(msg => {
                     if (ticket != generation) return;
                     switch ((string)msg["type"]) {
-                        case "error": throw new InvalidOperationException((string)msg["text"]);
+                        case "error":
+                            DeviceLost = msg.ContainsKey("recover") && (string)msg["recover"] == "microphone";
+                            throw new InvalidOperationException((string)msg["text"]);
                         case "pcm": audio.Feed(Convert.FromBase64String((string)msg["pcm"])); break;
                         case "level": if (Level != null) Level((int)msg["value"]); break;
                         case "words":
@@ -90,6 +93,7 @@ namespace Freefall
                                  Func<bool> stillHeld, bool continuous = false)
         {
             if (Active) return;
+            DeviceLost = false;
             int ticket = ++generation;
             starting = true;
             try
@@ -109,7 +113,10 @@ namespace Freefall
                     return;
                 }
                 engine = source;
-                if (Microphone == null) source.SetInputToDefaultAudioDevice();
+                if (Microphone == null) {
+                    try { source.SetInputToDefaultAudioDevice(); }
+                    catch (InvalidOperationException) { DeviceLost = continuous; throw; }
+                }
                 else {
                     audio = new AudioPipe();
                     source.SetInputToAudioStream(audio, new SpeechAudioFormatInfo(24000,
@@ -136,6 +143,7 @@ namespace Freefall
                 }));
                 source.RecognizeCompleted += (s, e) => dispatcher.BeginInvoke(new Action(() => {
                     if (source != engine) return;
+                    DeviceLost = continuous && !stopping && (e.Error != null || e.InputStreamEnded);
                     bool submit = released && !e.Cancelled && e.Error == null;
                     Dispose();
                     done(e.Error != null ? e.Error.Message : request.Incomplete ?

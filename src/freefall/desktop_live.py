@@ -9,6 +9,7 @@ from .audio.winmm import BLOCK_MS, Player, microphone
 from .brain import Brain
 from .commands import MAX_POINT_CHARS, MAX_TYPE_CHARS, Command, element_name, element_role, parse_line, quote
 from .decide import get_decider
+from .desktop_health import TransportLost
 from .desktop_jobs import MAX_STEPS, Jobs
 from .desktop_write import candidates as write_candidates, place_text
 from .live.agent import MAX_ACT_LINES
@@ -43,6 +44,10 @@ class GuideAgent(live.LiveAgent):
         if ev.kind == "audio_out" and ev.interrupted:
             return
         if ev.kind == "error":
+            from .desktop_health import transient_close
+
+            if transient_close(getattr(self.backend, "close_code", 0)):
+                raise TransportLost("实时连接中断")
             raise RuntimeError(ev.text)
         if ev.kind == "tool_call" and (
             not any(t.name == ev.name for t in self.tools) or len(self.tasks) >= MAX_PENDING_TOOLS
@@ -83,6 +88,12 @@ class LiveBrain(Brain):
 
 class ActingAgent(GuideAgent):
     async def _on_event(self, ev):
+        if getattr(self.s, "awaiting_speech", False):
+            if ev.kind == "tool_call" and ev.name in ("act", "task"):
+                await self._reply(ev, dict(ok=False, error="Wait for fresh speech after reconnect"))
+                return
+            if (ev.kind == "activity" and ev.active) or (ev.kind == "transcript_in" and ev.text.strip()):
+                self.s.awaiting_speech = False
         if ev.kind == "interrupted" or (ev.kind == "activity" and ev.active):
             self.refs.clear()
             self.s.brain.interrupt("live speech")
@@ -407,6 +418,7 @@ class Stream:
         self.session = ui.session
         brain = self.session.planning
         self.ui, self.brain = ui, brain
+        self.awaiting_speech = bool(getattr(ui, "recovery", ""))
         self.clock, self.ring = brain.clock, brain.ring
         self.drawing = asyncio.Lock()
         self.last_reply = ""
@@ -574,7 +586,7 @@ class Stream:
         async with aclosing(microphone(device) if device else microphone()) as chunks:
             async for pcm in chunks:
                 if self.agent.audio_q.full():
-                    raise RuntimeError("网络发送过慢，已停止麦克风")
+                    raise TransportLost("网络发送过慢，已停止麦克风")
                 self.agent.feed_audio(pcm)
 
     async def run(self):
@@ -593,7 +605,7 @@ class Stream:
                         agent.speak = True
                     except (OSError, RuntimeError):
                         self.disable_playback()
-                await agent.start(system=agent.system + scope, tools=agent.tools)
+                await agent.start(system=agent.system + scope + getattr(self.ui, "recovery", ""), tools=agent.tools)
             self.ui.send(dict(type="listening", local=False, native_voice=agent.speak))
             mic = asyncio.create_task(self.audio())
             done, _ = await asyncio.wait([mic, *agent.loops], return_when=asyncio.FIRST_COMPLETED)
@@ -624,6 +636,9 @@ async def local_turns(ui, options):
         store = TaskStore(":memory:")
         try:
             brain = Brain(**{**options, "tasks": store})
+            if getattr(ui, "recovery", ""):
+                brain.hints.append(ui.recovery)
+                brain.private_hints.append(ui.recovery)
             if ui.long_hint:
                 brain.hints.append(ui.long_hint)
                 brain.private_hints.append(ui.long_hint)
@@ -664,7 +679,7 @@ async def run(ui, options, backend, seconds, *, cfg=None, windows=1, select_wind
             await task
     except TimeoutError:
         if not deadline.expired():
-            raise RuntimeError("Live 语音设备或实时连接超时") from None
+            raise TransportLost("Live 语音设备或实时连接超时") from None
         status, message = "timeout", "已达到本次 Live 的时长上限，麦克风和屏幕共享已停止。"
     finally:
         task.cancel()

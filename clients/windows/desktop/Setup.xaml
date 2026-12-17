@@ -1,0 +1,62 @@
+<Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+ Title="Freefall · 启动与诊断" Width="620" Height="500" MinWidth="510" MinHeight="360"
+ WindowStartupLocation="CenterOwner" ShowInTaskbar="False" Background="#F5F6F9"
+ FontFamily="Segoe UI, Microsoft YaHei UI" FontSize="14" Foreground="#192337">
+ <Window.Resources>
+  <Style TargetType="TabItem"><Setter Property="Padding" Value="10,7"/></Style>
+  <Style TargetType="Button"><Setter Property="Padding" Value="12,7"/><Setter Property="Margin" Value="0,6,8,6"/></Style>
+  <Style TargetType="TextBlock"><Setter Property="TextWrapping" Value="Wrap"/><Setter Property="Margin" Value="0,4"/></Style>
+ </Window.Resources>
+ <DockPanel Margin="20">
+  <DockPanel DockPanel.Dock="Top" Margin="0,0,0,12">
+   <TextBlock Name="Number" DockPanel.Dock="Right" Foreground="#55627A" VerticalAlignment="Center"/>
+   <TextBlock Text="开始使用 Freefall" FontWeight="SemiBold" FontSize="23"/>
+  </DockPanel>
+  <WrapPanel DockPanel.Dock="Bottom" HorizontalAlignment="Right" Margin="0,10,0,0">
+   <Button Name="Skip" Content="跳过引导"/><Button Name="Back" Content="上一步"/>
+   <Button Name="Next" FontWeight="SemiBold" Content="下一步"/>
+  </WrapPanel>
+  <TextBlock Name="Message" DockPanel.Dock="Bottom" Foreground="#485874"/>
+  <TabControl Name="Steps" Padding="14" BorderBrush="#DFE3EC">
+   <TabItem Header="环境">
+    <ScrollViewer VerticalScrollBarVisibility="Auto"><StackPanel>
+     <TextBlock Text="本机诊断" FontWeight="SemiBold" FontSize="17"/>
+     <TextBlock Name="Report" Text="正在检查本机…" LineHeight="23"/>
+     <Button Name="Refresh" Content="重新检查" HorizontalAlignment="Left"/>
+     <TextBlock Text="环境检查仅在本地运行。可随时从设置或托盘重新打开。" Foreground="#536585"/>
+    </StackPanel></ScrollViewer>
+   </TabItem>
+   <TabItem Header="模型"><StackPanel>
+    <TextBlock Text="选择规划模型" FontWeight="SemiBold" FontSize="17"/>
+    <TextBlock Name="Current"/>
+    <TextBlock Text="启动时读取项目 .env。连接测试仅发送固定提示，可能产生少量费用。离线演示无需密钥。"/>
+    <WrapPanel><Button Name="Planner" Content="设置模型与测试连接"/></WrapPanel>
+   </StackPanel></TabItem>
+   <TabItem Header="权限"><StackPanel>
+    <TextBlock Text="核对共享范围" FontWeight="SemiBold" FontSize="17"/>
+    <TextBlock Text="屏幕测试只在内存中读取首个显示器的一帧，随后释放。麦克风测试只打开设备检查权限，不启动录音。"/>
+    <WrapPanel><Button Name="Capture" Content="测试屏幕捕获"/><Button Name="Input" Content="检查麦克风权限"/></WrapPanel>
+    <Button Name="Privacy" Content="打开 Windows 麦克风隐私设置" HorizontalAlignment="Left"/>
+    <TextBlock Text="控件检测使用 Freefall 自己的窗口。管理员窗口和自绘界面的支持取决于目标程序。"/>
+   </StackPanel></TabItem>
+   <TabItem Header="语音"><StackPanel>
+    <TextBlock Text="选择听写方式" FontWeight="SemiBold" FontSize="17"/>
+    <TextBlock Name="VoiceSummary"/>
+    <TextBlock Text="本机听写只在提交时发送文字和授权画面。使用 Live 实时模型时，确认后会持续共享麦克风原声和画面。"/>
+    <WrapPanel><Button Name="Voice" Content="设备与听写"/><Button Name="Offline" Content="管理离线模型"/><Button Name="Realtime" Content="配置 Live"/></WrapPanel>
+   </StackPanel></TabItem>
+   <TabItem Header="快捷键"><StackPanel>
+    <TextBlock Text="从任意应用唤起" FontWeight="SemiBold" FontSize="17"/>
+    <TextBlock Name="Bindings" LineHeight="26"/>
+    <Button Name="Keys" Content="录制快捷键" HorizontalAlignment="Left"/>
+    <TextBlock Text="在执行期间连按两次 Esc 可紧急停止。"/>
+   </StackPanel></TabItem>
+   <TabItem Header="预演"><StackPanel>
+    <TextBlock Text="试一次离线预演" FontWeight="SemiBold" FontSize="17"/>
+    <TextBlock Text="使用内置演示模型在本机截屏并展示标注。不会点击、键入或上传画面。预演结束后恢复原模型。"/>
+    <Button Name="Demo" Content="完成并开始离线预演" HorizontalAlignment="Left"/>
+    <TextBlock Text="也可以直接点完成。以后可在设置中重新运行引导。"/>
+   </StackPanel></TabItem>
+  </TabControl>
+ </DockPanel>
+</Window>

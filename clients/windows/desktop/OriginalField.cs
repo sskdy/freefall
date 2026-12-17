@@ -29,11 +29,11 @@ namespace Freefall
             SendText(control, EM_REPLACESEL, new IntPtr(1), text);
         }
 
-        public static object Identity(IntPtr hwnd)
+        public static object Identity(IntPtr hwnd, bool selfProbe = false)
         {
             int owner;
             uint thread = GetWindowThreadProcessId(hwnd, out owner);
-            if (thread == 0 || owner == Process.GetCurrentProcess().Id) return null;
+            if (thread == 0 || (owner == Process.GetCurrentProcess().Id) != selfProbe) return null;
             using (var process = Process.GetProcessById(owner))
                 return new { hwnd = hwnd.ToInt64(), thread, pid = owner,
                              started = new DateTimeOffset(process.StartTime).ToUnixTimeMilliseconds() };

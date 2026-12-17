@@ -178,6 +178,7 @@ namespace Freefall
             };
             InitVoice();
             InitOrigin();
+            InitRecovery();
             follow.Tick += FollowPointer;
             Btn("Settings").Click += delegate { ShowSettings(); };
             Get<CheckBox>("Speak").Unchecked += delegate { Silence(); };
@@ -318,6 +319,7 @@ namespace Freefall
                 tray.MouseClick += (s, e) => { if (e.Button == Forms.MouseButtons.Left) ShowPanel(); };
                 var menu = new Forms.ContextMenuStrip();
                 menu.Items.Add("打开 Freefall", null, (s, e) => ShowPanel());
+                menu.Items.Add("启动引导与诊断", null, (s,e) => { ShowPanel(); ShowSetup(); });
                 menu.Items.Add("设置", null, (s,e) => { ShowPanel(); ShowSettings(); });
                 menu.Items.Add("停止任务", null, (s, e) => Stop());
                 menu.Items.Add("清除屏幕标注", null, (s, e) => ink.Clear());
@@ -356,9 +358,12 @@ namespace Freefall
                 Refresh();
                 Status(Demo ? "就绪 · 可直接试用离线演示" : "已加载 .env · " + selected);
                 input.Focus();
-                if (!smoke && options.Tray) Collapse();
+                if (!smoke && !SetupComplete()) ShowSetup();
+                else if (!smoke && options.Tray) Collapse();
                 if (smoke) {
                     Smoke.CheckSettings();
+                    CheckRecovery();
+                    ShowSetup();
                     Smoke.CheckLibrary(new LibraryView(panel, demo, null));
                     Smoke.CheckVoice();
                     await LoadDevices();
@@ -375,6 +380,7 @@ namespace Freefall
             catch (Exception e) {
                 Status(e.Message);
                 if (smoke) { Console.Error.WriteLine(e); Application.Current.Shutdown(2); }
+                else if (!ready) ShowSetup();
             }
         }
 
@@ -389,7 +395,7 @@ namespace Freefall
                     if (worker == null && speech.Active) { speech.Dispose(); Refresh(); Status("听写已取消"); }
                     return IntPtr.Zero;
                 }
-                if (action == ShortcutAction.Unknown || libraryOpen || settings != null || summoning || inserting) return IntPtr.Zero;
+                if (action == ShortcutAction.Unknown || setupOpen || libraryOpen || settings != null || summoning || inserting) return IntPtr.Zero;
                 if (action == ShortcutAction.Talk) {
                     Silence();
                     if (worker == null && !speech.Active) {
@@ -693,7 +699,8 @@ namespace Freefall
                 idleHost = null;
                 shared = SelectedWindows();
                 activeWindow = 0;
-                var request = new { text = Demo ? "Demo" : input.Text.Trim(), provider = models.Text.Trim(),
+                recovery = new Recovery();
+                var request = new { dialogue = recovery.Dialogue, text = Demo ? "Demo" : input.Text.Trim(), provider = models.Text.Trim(),
                                     application_scope = AppScope, local_only = LocalOnly, motion_tolerance = options.Tolerance,
                                     smart = !Realtime && !LocalOnly && (Drive || Background) && Get<CheckBox>("Smart").IsChecked == true,
                                     overview = Overview, native_voice = NativeVoice,
@@ -726,11 +733,8 @@ namespace Freefall
                 panel.Hide();
                 buddy.Show(home, "正在准备…");
                 buddy.Label("正在分析…", Buddy.State.Thinking);
-                if (writing)
-                    await worker.Submit(new { write_answer = Get<TextBox>("ReplyText").Text, window = request.window });
-                else await worker.Submit(request);
-                if (stopping) worker.Send(new { stop = true });
-                int code = await worker.Read(Event, AutomationRequest);
+                int code = await RunRequest(writing ? (object)new { write_answer = Get<TextBox>("ReplyText").Text,
+                    window = request.window } : request, request.uia, request.window);
                 if (outcome == null) outcome = "任务未完成 · " + (code == 0 ? "没有结果" : "请检查模型和环境");
                 if (smoke && buddy.Visible) Smoke.Check(ink, Forms.Screen.FromHandle(handle).Bounds);
                 if ((ink.Visible || sawPoint) && !stopping)
@@ -743,6 +747,8 @@ namespace Freefall
             }
             finally
             {
+                recovery = null;
+                wake = null;
                 if (Realtime) {
                     speech.Dispose();
                     nativeStreaming = false;
@@ -801,6 +807,7 @@ namespace Freefall
                 session.Send(new { utterance = words });
             }, (message, released) => {
                 if (!active()) return;
+                if (speech.DeviceLost && recovery != null) recovery.Reason = "microphone";
                 speechError = message;
                 Details(message);
                 session.Send(new { finish = true });
@@ -816,7 +823,7 @@ namespace Freefall
 
         void Event(Dictionary<string, object> msg)
         {
-            if (stopping) return;
+            if (stopping || (recovery != null && recovery.Reason == "sleep")) return;
             string text = msg.ContainsKey("text") ? (string)msg["text"] : "";
             switch ((string)msg["type"])
             {
@@ -883,6 +890,8 @@ namespace Freefall
                     string line = (user ? "你　" : "Freefall　") + text;
                     buddy.Label("Live · " + text);
                     if ((bool)msg["final"]) {
+                        if (recovery != null && Get<CheckBox>("ResumeContext").IsChecked == true)
+                            recovery.Remember(user, text);
                         Record(line);
                         if (user) Silence(); else { SetReply(text); Speak(text); }
                     } else Details(String.Join("\n", actions.Concat(new[] { line })));
@@ -947,7 +956,9 @@ namespace Freefall
                     else if (!Guide || point != null || !sawPoint) buddy.Label(text);
                     break;
                 case "storage_error": storageWarning = text; break;
-                case "error": outcome = text; buddy.Label("执行失败", Buddy.State.Error); break;
+                case "error":
+                    if (recovery != null && msg.ContainsKey("recover")) recovery.Reason = (string)msg["recover"];
+                    outcome = text; buddy.Label("执行失败", Buddy.State.Error); break;
                 case "cancelled": outcome = "已取消"; break;
                 case "result":
                     if (Memory && msg.ContainsKey("history")) {
@@ -1001,7 +1012,7 @@ namespace Freefall
             token = null;
             Visible("Consent", false);
             Status("正在停止并释放输入…");
-            try { if (worker.Submitted) worker.Send(new { stop = true }); }
+            try { if ((recovery == null || !recovery.Waiting) && worker.Submitted) worker.Send(new { stop = true }); }
             catch (System.IO.IOException) { }
         }
 

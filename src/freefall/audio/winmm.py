@@ -27,9 +27,13 @@ class Header(c.Structure):
     ]
 
 
+class InputLost(RuntimeError):
+    """A capture endpoint failed; never silently substitute another device."""
+
+
 def check(code):
     if code:
-        raise RuntimeError(f"Windows 麦克风不可用，请检查设备和麦克风权限（MMRESULT {code}）")
+        raise InputLost(f"Windows 麦克风不可用，请检查设备和麦克风权限（MMRESULT {code}）")
 
 
 class InputCaps(c.Structure):
@@ -66,6 +70,16 @@ def device_id(device, available):
     return device["index"]
 
 
+def probe_input():
+    """Open and immediately release the default input without starting capture."""
+    mm = c.WinDLL("winmm")
+    handle = w.HANDLE()
+    fmt = Format(1, 1, RATE, RATE * 2, 2, 16, 0)
+    check(mm.waveInOpen(c.byref(handle), w.UINT(WAVE_MAPPER), c.byref(fmt), 0, 0, 0))
+    check(mm.waveInClose(handle))
+    return "默认音频输入可打开，未录音"
+
+
 async def microphone(device=None):
     mm = c.WinDLL("winmm")
     handle = w.HANDLE()
@@ -73,7 +87,11 @@ async def microphone(device=None):
     buffers = [c.create_string_buffer(RATE * BLOCK_MS // 1000 * 2) for _ in range(BUFFERS)]
     headers = []
     size = c.sizeof(Header)
-    index = device_id(device, devices() if device else [])
+    available = devices() if device else []
+    if device and device not in available:
+        validate_device(device)
+        raise InputLost("请重新连接原麦克风，或停止后重新选择设备")
+    index = device_id(device, available)
     check(mm.waveInOpen(c.byref(handle), w.UINT(index), c.byref(fmt), 0, 0, 0))
     try:
         for buf in buffers:

@@ -93,6 +93,8 @@ namespace Freefall
     {
         readonly Dictionary<int, int> ids = new Dictionary<int, int>();
 
+        public bool Contains(Shortcut key) { return ids.ContainsKey(key.Code()); }
+
         public ShortcutAction Resolve(Shortcut[] keys, int id)
         {
             return (ShortcutAction)Array.FindIndex(keys, key => {

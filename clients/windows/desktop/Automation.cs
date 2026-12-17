@@ -80,7 +80,7 @@ namespace Freefall
         const int ReadbackMs = 450, ReadbackPollMs = 30;
         sealed class Target
         {
-            public AutomationElement Node;
+            public AutomationElement Node, Parent;
             public int[] Runtime;
             public ControlType Kind;
             public string Name, Role, Id, Dialog, Layer;
@@ -147,8 +147,9 @@ namespace Freefall
             }
             return new Target { Node = node, Runtime = node.GetRuntimeId(), Kind = kind, Role = role,
                 Selected = node.GetCachedPropertyValue(SelectionItemPattern.IsSelectedProperty, true) as bool?,
-                Readable = (kind == ControlType.Edit || kind == ControlType.Document) &&
-                    true.Equals(node.GetCachedPropertyValue(AutomationElement.IsTextPatternAvailableProperty)),
+                Readable = (kind == ControlType.Text && !String.IsNullOrEmpty(info.Name)) ||
+                    ((kind == ControlType.Edit || kind == ControlType.Document || kind == ControlType.Custom) &&
+                     true.Equals(node.GetCachedPropertyValue(AutomationElement.IsTextPatternAvailableProperty))),
                 Press = press, Writable = writable, Name = info.Name ?? "", Id = info.AutomationId ?? "", Box = box };
         }
 
@@ -233,6 +234,7 @@ namespace Freefall
                         if (info.NativeWindowHandle != 0 && GetAncestor(new IntPtr(info.NativeWindowHandle), 2) != handle) continue;
                         Target t = Inspect(node, root);
                         if (t != null) {
+                            t.Parent = parent;
                             t.Dialog = t.Kind == ControlType.Window ? t.Name : owner == null ? null : owner.Dialog;
                             t.Layer = t.Kind == ControlType.Window ? "dialog" : t.Kind == ControlType.Menu ? "menu" :
                                 owner == null ? null : owner.Layer;
@@ -275,12 +277,36 @@ namespace Freefall
             return new { elements = rows, truncated = nodes.Count > 0 || rows.Count >= limit };
         }
 
+        // Re-rendered browser and embedded web controls lose their runtime ID.
+        // Recover geometry only, never replace the action handle in targets.
+        Target Replacement(Target old, Rect root, ref int remaining)
+        {
+            if (remaining <= 0 || old.Parent == null || !Inside(old.Parent) ||
+                (String.IsNullOrEmpty(old.Id) && String.IsNullOrWhiteSpace(old.Name))) return null;
+            Target unique = null;
+            for (var node = walker.GetFirstChild(old.Parent, capabilities); node != null;
+                 node = walker.GetNextSibling(node, capabilities)) {
+                if (--remaining < 0) return null; // incomplete search cannot establish uniqueness
+                var candidate = Inspect(node, root);
+                if (candidate == null || candidate.Kind != old.Kind || candidate.Id != old.Id ||
+                    candidate.Name != old.Name || candidate.Writable != old.Writable || candidate.Press != old.Press)
+                    continue;
+                if (unique != null || !Inside(candidate.Node)) return null;
+                unique = candidate;
+            }
+            return unique;
+        }
+
         object Track(Map request, Rect root)
         {
             var offsets = new Map();
+            int remaining = 64; // shared sibling budget per 250 ms tracking tick
             foreach (string id in (ArrayList)request["keep"]) {
                 try {
                     Target t = Current(id, root);
+                    Target originalTarget;
+                    if (t == null && targets.TryGetValue(id, out originalTarget))
+                        t = Replacement(originalTarget, root, ref remaining);
                     if (t == null) continue;
                     Rect old = targets[id].Box;
                     offsets[id] = new[] { t.Box.X-old.X + (t.Box.Width-old.Width)/2,
@@ -379,6 +405,12 @@ namespace Freefall
                 return new { hwnd = info.NativeWindowHandle,
                     bounds = new[] { t.Box.Left, t.Box.Top, t.Box.Right, t.Box.Bottom } };
             object pattern;
+            if (op == "read_text" && t.Readable && t.Kind == ControlType.Text) {
+                // Chromium exposes rendered DOM text nodes as static UIA text.
+                // Reuse the accessible label only on an explicitly approved read.
+                if (t.Node.Current.IsOffscreen || Current(id, root) == null) return new { error = "stale_target" };
+                return new { ok = true, text = t.Name.Substring(0, Math.Min(t.Name.Length, 1500)) };
+            }
             if (op == "read_text" && t.Readable && t.Node.TryGetCurrentPattern(TextPattern.Pattern, out pattern)) {
                 const int MaxVisibleChars = 1500;
                 var visible = new StringBuilder();
@@ -451,6 +483,10 @@ namespace Freefall
         {
             Rect root = VerifyWindow((Map)request["window"]);
             string op = (string)request["op"];
+            if (op == "probe") {
+                var window = AutomationElement.FromHandle(handle);
+                return new { ok = window.Current.ProcessId == pid && walker.GetFirstChild(window) != null };
+            }
             if (op == "remember" || op == "selection" || op == "insert") {
                 if (!(bool)request["background"]) throw new InvalidOperationException();
                 return OriginalField(request, op, root);

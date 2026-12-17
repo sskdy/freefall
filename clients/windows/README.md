@@ -188,6 +188,20 @@ with tabs between columns and newlines between rows. PowerPoint replaces
 all text in the selected text box. Copy the reply manually if the target
 does not expose a compatible editor.
 
+### First launch and diagnostics
+
+The six-step **启动引导与诊断** window runs on first launch. Closing it
+preserves the current step under the current user's Freefall registry key.
+Complete or skip the tour to dismiss it on future launches. Reopen it
+from the tray or **设置 → 通用**. The local check enumerates displays and
+audio inputs, checks planner configuration, briefly installs and releases
+input hooks, and probes the wizard itself through UI Automation. The
+separate permission tests capture and release one frame in memory or
+open and close the default microphone without starting a recording. Only
+the explicit planner connection test contacts a model. The final step
+can run an offline preview when the panel has no draft, manual key or
+private target.
+
 ### Desktop settings and returning to an editor
 
 Open **设置** in the panel or tray. **通用** controls login startup, starting
@@ -281,6 +295,23 @@ the current user. It stores no screenshots, audio, action arguments or model
 replies. User instructions can themselves contain private data. Avoid secrets
 even though the client filters recognized credentials.
 
+### Recovering Live
+
+The desktop client retries temporary connection loss, device interruptions,
+suspend/resume and unexpected worker exits with delays of 1, 2 and 4
+seconds. Esc cancels the wait. Each retry starts a new worker and asks
+again before sharing or control. Verify the original window list and
+the status of any interrupted work. The client discards pending audio,
+tool references, task plans and authorizations. It never repeats a write
+or restores windows added after the initial selection. Manual stop,
+expiry, denial and invalid configuration do not schedule a retry.
+
+Opt in to **重连后附带最近 6 条对话** before starting to send up to six
+final transcript fragments of 512 characters each after renewed consent.
+This is conversational context only. A restored conversation needs new
+speech before the realtime model can request an action or a delegated job.
+If a selected microphone changes identity, reselect it in voice settings.
+
 ### Live voice guidance, window collaboration and delegation
 
 Choose **Live · 实时指导**. Choose a window for private sharing or leave
@@ -338,8 +369,10 @@ switch. A new capture buffer and control table replace the previous ones.
 Earlier content remains in the conversation and can inform later requests.
 By default one window is captured at a time. If a separate dialog opens, ask Live
 to discover another window of the current app. Pick it in the local prompt
-and confirm the switch separately. Only visible windows of that process
-instance are eligible, up to four total. Switching away before closing a
+and confirm the switch separately. The picker offers visible windows of that process
+and directly owned popups from another process, explicitly labeled
+**其他进程**. Ownership is checked again on approval. Adding a popup
+still requires a separate switch before sharing, up to four windows total. Switching away before closing a
 shared dialog keeps the session open. Losing the active window ends sharing.
 
 Enable **联合画面** before starting to continuously share all selected
@@ -413,6 +446,16 @@ separate dialog may require manual interaction.
   original key in one place.
 
 ### Single-window controls
+
+Browser and embedded web views use their accessibility representation of
+the DOM. Static text nodes and custom controls exposing the text pattern
+can be read after approval. If a page replaces a node, only its annotation
+may follow a unique sibling replacement with matching identity metadata.
+Writes require a fresh lookup. A canvas without accessible children still
+requires manual interaction. Excel supports one exact merged selection
+as a literal value. PowerPoint supports a single-level group with one
+text-capable child. Multiple possible text targets are refused.
+
 
 When you share a window, a separate helper reads up to 150 visible elements
 from that window for the planner. It shares names, roles, geometry and

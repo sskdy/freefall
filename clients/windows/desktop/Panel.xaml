@@ -78,6 +78,7 @@
         <StackPanel Name="Streaming" Visibility="Collapsed" Margin="0,14,0,12">
           <CheckBox Name="NativeVoice" Visibility="Collapsed" Content="播放 Live 模型原声 · 实时打断，建议佩戴耳机"
                     Margin="0,0,0,8" ToolTip="使用默认扬声器播放实时语音，跳过下方的文字朗读。"/>
+          <CheckBox Name="ResumeContext" Content="重连后附带最近 6 条对话（重新确认后发送）" Margin="0,0,0,8"/>
           <TextBlock Text="Live 实时模型" FontWeight="SemiBold"/>
           <TextBox Name="LiveModel" Margin="0,8,0,4" Padding="8,6" MaxLength="160"
                    AutomationProperties.Name="实时模型"/>

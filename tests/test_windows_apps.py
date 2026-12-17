@@ -97,7 +97,8 @@ def test_browser_accessible_page(browser):
         page.write_text(
             f'<!DOCTYPE html><meta charset=utf-8><title>{title}</title>'
             f'<input aria-label="ProbeField" oninput="document.title=\'{title}-\'+this.value">'
-            f'<button onclick="document.title=\'{title}-Done\'">ApplyProbe</button>'
+            f'<button onclick="field.replaceWith(field.cloneNode(true));document.title=\'{title}-Done\'">ApplyProbe</button>'
+            '<div role="document" aria-label="ArticleProbe" style="height:55px;overflow:auto">Visible article text</div>'
             '<input type="password" aria-label="SecretProbe" value="never-share">'
             '<div role="tablist" aria-label="ProbeList"><button role="tab" aria-selected="true">FirstProbe</button>'
             '<button role="tab" aria-selected="false" onclick="this.setAttribute(\'aria-selected\',\'true\')">NextProbe</button></div>'
@@ -131,6 +132,9 @@ def test_browser_accessible_page(browser):
                         break
                     time.sleep(0.4)
                 assert "SecretProbe" not in str(rows) and "never-share" not in str(rows)
+                article = next(r for r in rows if r["title"] == "Visible article text")
+                assert article["readable"] and not article["actions"]
+                assert "Visible article text" in send("read_text", anchor="probe:" + str(article["n"]))["text"]
                 field = next(r for r in rows if r["title"] == "SelectionProbe")
                 ref = "probe:" + str(field["n"])
                 status = send("prepare_write", anchor=ref)
@@ -170,6 +174,13 @@ def test_browser_accessible_page(browser):
                             break
                         time.sleep(0.05)
                     assert gui.GetWindowText(hwnd).startswith(title + "-" + expected)
+                # Recreating a DOM node invalidates action IDs. Drawing may reattach
+                # to the unique replacement under the original parent.
+                field = next(r for r in rows if r["title"] == "SelectionProbe")
+                old = "probe:" + str(field["n"])
+                assert send("validate", anchor=old).get("error") == "stale_target"
+                assert old in send("track", keep=[old])["offsets"]
+                assert send("el_type", anchor=old, text="must not run").get("error") == "stale_target"
         finally:
             for hwnd in windows:
                 if gui.IsWindow(hwnd) and gui.GetWindowText(hwnd).startswith(title):
@@ -269,6 +280,13 @@ def test_powerpoint_selected_shape_and_slide_change():
             window.View.GotoSlide(2)
             assert send("el_type", anchor=key, text="stale").get("error")
             assert not other.Shapes.Count
+            window.View.GotoSlide(1)
+            line = slide.Shapes.AddLine(10, 10, 90, 10)
+            group = slide.Shapes.Range((shape.Name, line.Name)).Group()
+            group.Select()
+            key = selection(send, hwnd, "slide", "group")
+            assert send("el_type", anchor=key, text="组合").get("verified")
+            assert group.GroupItems.Item(1).TextFrame.TextRange.Text == "组合"
     finally:
         doc.Saved = True
         doc.Close()
@@ -293,3 +311,18 @@ def test_feishu_read_only_discovery_and_tracking():
         keep = [f"probe:{r['n']}" for r in rows if r["actions"]][:5]
         if not keep or not send("track", keep=keep).get("offsets"):
             pytest.fail("No trackable Feishu controls exposed")
+
+
+def test_excel_merge_requires_exact_selection_and_value():
+    with blank_office("Excel") as (book, hwnd, send):
+        sheet = book.Worksheets(1)
+        merged = sheet.Range("B2:C3")
+        merged.Merge()
+        merged.Select()
+        key = selection(send, hwnd, "cells")
+        assert send("el_type", anchor=key, text="=1+1").get("verified")
+        assert sheet.Range("B2").Value2 == "=1+1" and not sheet.Range("B2").HasFormula
+        key = selection(send, hwnd, "cells", "again")
+        merged.UnMerge()
+        assert send("el_type", anchor=key, text="stale").get("error")
+        assert sheet.Range("B2").Value2 == "=1+1"

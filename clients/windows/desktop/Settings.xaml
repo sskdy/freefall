@@ -29,6 +29,7 @@
           <Slider Name="Tolerance" Minimum="0" Maximum="12" TickFrequency="1" IsSnapToTickEnabled="True" TickPlacement="BottomRight" Margin="0,8"/>
           <TextBlock Text="{Binding ElementName=Tolerance,Path=Value,StringFormat=当前 {0} px}"/>
           <TextBlock Text="默认 0 即移动时接管。点击、滚轮、键盘和连按两次 Esc 始终生效。" Foreground="#52617B" Margin="0,6,0,14"/>
+          <Button Name="Setup" Content="启动引导与诊断中心…" HorizontalAlignment="Left"/>
           <Button Name="Storage" Content="管理长期记忆与任务历史…" HorizontalAlignment="Left"/>
         </StackPanel></ScrollViewer>
       </TabItem>

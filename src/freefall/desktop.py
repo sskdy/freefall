@@ -499,6 +499,9 @@ class Desktop:
 
             return await write_answer(self, data)
         args, cfg = prepare(data)
+        from .desktop_health import context
+
+        self.recovery = context(data.get("dialogue", [])) if args.realtime else ""
         self.microphone = data.get("microphone")
         self.overview = args.overview
         self.native_voice = args.native_voice
@@ -588,6 +591,8 @@ class Desktop:
                 f"Live {mode} · {args.live_model or cfg.provider}\n{scope} · {sharing}。"
                 f"\n最长 {cfg.max_seconds:g} 秒，连按两次 Esc 结束。"
             )
+            if self.recovery:
+                prompt += "\n本次重新连接将附带最近最多 6 条对话作为背景，不恢复旧授权或执行旧任务。"
             if not await self.ask(prompt):
                 self.send({"type": "cancelled"})
                 return 1
@@ -646,7 +651,7 @@ class Desktop:
                        title=f"{title} · {target.identity.hwnd}"))
 
     async def discover(self):
-        from .window_session import bind, choices, related
+        from .window_session import bind, choices, related, same_application, owned_popup
 
         if self.application_capture or not self.targets or len(self.targets) >= MAX_WINDOWS:
             return False
@@ -655,16 +660,21 @@ class Desktop:
         async with asyncio.timeout(5):
             options = await asyncio.to_thread(choices)
         # Only the local picker sees captions. Discovery grants no access to pixels.
-        candidates = list(related(current.identity, selected, options))
+        candidates = list(related(current.identity, selected, options, include_owned=True))
         if not candidates:
             return False
         labels = [f"{' '.join(item['title'].split())} · {item['window']['hwnd']}" for item in candidates]
-        choice = await self.ask("选择要加入的同一应用窗口。共享前仍需确认切换。", choices=labels)
+        for index, candidate in enumerate(candidates):
+            if not same_application(current.identity, WindowId.parse(candidate["window"])):
+                labels[index] = "其他进程的关联弹窗 · " + labels[index]
+        choice = await self.ask("选择要加入的窗口或关联弹窗。共享前仍需确认切换。", choices=labels)
         if type(choice) is not int:
             return False
         candidate = candidates[choice]
         window = WindowId.parse(candidate["window"])
         title = labels[choice]
+        if not same_application(current.identity, window) and not owned_popup(current.identity, window):
+            return False
         self.targets.append(bind(window))
         self.send(dict(type="added", title=title, identity=candidate["window"]))
         return True
@@ -724,6 +734,14 @@ async def session(ui, fd):
     first = await anext(source, None)
     if first is None:
         return 1
+    if isinstance(first, dict) and "diagnose" in first:
+        from .desktop_health import report, capture
+
+        from .audio.winmm import probe_input
+
+        probes = {"capture": {"屏幕捕获": capture}, "input": {"麦克风权限": probe_input}}.get(first["diagnose"])
+        ui.send(dict(type="health", checks=await asyncio.to_thread(report, probes)))
+        return 0
     if isinstance(first, dict) and "ping" in first:
         from .cli import _ping
 
@@ -791,7 +809,12 @@ async def serve(send, source, env_path):
         except asyncio.CancelledError:
             send(dict(type="cancelled"))
         except Exception as exc:
-            send(dict(type="error", text=redact(str(exc))[:1024]))
+            from .desktop_health import retry_reason
+
+            event = dict(type="error", text=redact(str(exc))[:1024])
+            if isinstance(request, dict) and request.get("realtime") is True and (reason := retry_reason(exc)):
+                event["recover"] = reason
+            send(event)
         finally:
             if previous is None:
                 os.environ.pop(key, None)
@@ -849,7 +872,9 @@ def main():
                 return 0
             return asyncio.run(session(Desktop(send), sys.stdin.fileno()))
     except Exception as exc:
-        send({"type": "error", "text": redact(str(exc))[:1024]})
+        from .desktop_health import retry_reason
+
+        send({"type": "error", "text": redact(str(exc))[:1024], "recover": retry_reason(exc)})
         return 1
 
 

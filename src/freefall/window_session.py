@@ -6,6 +6,7 @@ Only the picker returns captions. They never enter a model request.
 from __future__ import annotations
 
 import os
+import sys
 import re
 from dataclasses import asdict, dataclass, fields
 
@@ -165,12 +166,29 @@ def application_target(root, previous):
     return current
 
 
-def related(root, selected, options):
+def owned_popup(root, other):
+    """Only a direct owner relationship can nominate another process for review."""
+    if sys.platform != "win32":
+        return False
+    import pywintypes
+    import win32con
+    import win32gui
+
+    try:
+        return (win32gui.GetWindow(other.hwnd, win32con.GW_OWNER) == root.hwnd
+                and identity(root.hwnd) == root and identity(other.hwnd) == other)
+    except (pywintypes.error, OSError, RuntimeError):
+        return False
+
+
+def related(root, selected, options, *, include_owned=False):
     """Only offer sibling top-level windows of the same process instance."""
     known = {item.hwnd for item in selected}
     for item in options:
         other = WindowId.parse(item["window"])
-        if other.hwnd not in known and same_application(root, other):
+        if other.hwnd not in known and (
+            same_application(root, other) or (include_owned and owned_popup(root, other))
+        ):
             known.add(other.hwnd)
             yield item
 

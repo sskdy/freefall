@@ -65,16 +65,17 @@ namespace Freefall
             return true;
         }
 
-        void ShowSettings()
+        void ShowSettings(int tab = 0)
         {
             if (!ready || worker != null || speech.Active || settings != null || libraryOpen || saving) return;
             var voice = Get<Expander>("VoiceSettings");
             var parent = (Panel)voice.Parent;
             int index = parent.Children.IndexOf(voice);
-            bool expanded = voice.IsExpanded, storage = false;
+            bool expanded = voice.IsExpanded, storage = false, setup = false;
             try {
                 settings = Load("Settings.xaml");
-                settings.Owner = panel;
+                settings.Owner = setupDialog ?? panel;
+                ButtonFor("Setup").IsEnabled = !setupOpen;
                 settings.MaxHeight = SystemParameters.WorkArea.Height;
                 SetWindowDisplayAffinity(new WindowInteropHelper(settings).EnsureHandle(), Buddy.ExcludeFromCapture);
                 Pref<CheckBox>("Startup").IsChecked = DesktopOptions.Startup;
@@ -118,6 +119,7 @@ namespace Freefall
                     keys = new DesktopOptions().Keys;
                     for (int i = 0; i < keys.Length; i++) ((TextBox)fields.Children[2*i+1]).Text = keys[i].ToString();
                 };
+                ButtonFor("Setup").Click += delegate { setup = true; settings.Close(); };
                 ButtonFor("Storage").Click += delegate { storage = true; settings.Close(); };
                 ButtonFor("Ping").Click += async delegate {
                     var owner = settings;
@@ -154,6 +156,7 @@ namespace Freefall
                     } catch (Exception ex) { Notice(ex.Message); }
                 };
                 InitModelManager();
+                Pref<TabControl>("Tabs").SelectedIndex = tab;
                 parent.Children.Remove(voice);
                 Pref<ContentControl>("VoiceHost").Content = voice;
                 voice.IsExpanded = true;
@@ -180,6 +183,7 @@ namespace Freefall
                 settings = null;
                 Refresh();
             }
+            if (setup && !setupOpen) ShowSetup();
             if (storage) Btn("Library").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
         }
 

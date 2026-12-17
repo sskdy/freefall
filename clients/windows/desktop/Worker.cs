@@ -20,7 +20,8 @@ namespace Freefall
         readonly bool host;
         int sequence;
         public int Sequence { get { return sequence; } }
-        public bool Reusable { get { return host && !Submitted && !child.HasExited; } }
+        bool disposed;
+        public bool Reusable { get { return !disposed && host && !Submitted && !child.HasExited; } }
         public enum Request { Session, Models, Windows, Host }
 
         public Worker(Request request = Request.Session)
@@ -93,8 +94,17 @@ namespace Freefall
             return child.ExitCode;
         }
 
+        // Only used for a one-shot diagnostic worker that owns no input.
+        public void AbortProbe()
+        {
+            if (host) throw new InvalidOperationException();
+            try { if (!child.HasExited) child.Kill(); } catch (InvalidOperationException) { }
+        }
+
         public void Dispose()
         {
+            if (disposed) return;
+            disposed = true;
             // EOF requests cooperative cancellation, including release of held keys.
             try { if (pipe != null) pipe.Close(); }
             catch (IOException) { }
