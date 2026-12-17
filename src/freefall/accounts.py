@@ -114,6 +114,9 @@ def find(cli: AgentCLI, env: dict[str, str] | None = None, home: Path | None = N
     env = os.environ if env is None else env
     if cli.id == "codex":
         return chatgpt.find_codex(None, env=env, home=home)
+    if os.name == "nt":
+        from .agent_windows import find as native_find
+        return native_find(cli.binary, env, home or Path.home())
     seen: set[str] = set()
     for folder in [*chatgpt._candidate_dirs(home or Path.home()), *chatgpt._path_dirs(env)]:
         if folder in seen or not chatgpt._safe_owner(Path(folder)):
@@ -136,7 +139,8 @@ def run_status(argv: list[str], env: dict[str, str], cwd: str, timeout: float = 
             stderr=subprocess.STDOUT,
             env=env,
             cwd=cwd,
-            start_new_session=True,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+            start_new_session=os.name != "nt",
         )
     except OSError:
         return None

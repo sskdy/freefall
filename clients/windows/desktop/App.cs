@@ -46,7 +46,7 @@ namespace Freefall
         readonly CheckBox memory;
         FollowUps history;
         readonly DispatcherTimer expiry = new DispatcherTimer();
-        bool Memory { get { return !Demo && !Cloud && memory.IsChecked == true; } }
+        bool Memory { get { return !Remote && !Demo && !Cloud && memory.IsChecked == true; } }
         bool listing, saving, remember, archive, libraryOpen;
         string replay, storageWarning;
         readonly PasswordBox secret;
@@ -88,7 +88,7 @@ namespace Freefall
         bool Private { get { return shareOne.IsChecked == true; } }
         bool AppScope { get { return Background && SelectedMode != Mode.Workspace && Get<CheckBox>("AppScope").IsChecked == true; } }
         bool LocalOnly { get { return !Realtime && !Guide && Get<CheckBox>("LocalOnly").IsChecked == true; } }
-        bool Demo { get { return !LocalOnly && models.Text.Trim() == demo; } }
+        bool Demo { get { return !Remote && !LocalOnly && models.Text.Trim() == demo; } }
 
         App(bool test)
         {
@@ -115,7 +115,7 @@ namespace Freefall
             memory.Unchecked += delegate { ForgetTurns(); Refresh(); };
             Btn("Library").Click += delegate {
                 if (!ready || worker != null || saving || speech.Active) return;
-                var view = new LibraryView(panel, models.Text.Trim(), Private ? windows.SelectedItem as ComboBoxItem : null);
+                var view = new LibraryView(panel, models.Text.Trim(), Private ? windows.SelectedItem as ComboBoxItem : null, endpoint);
                 libraryOpen = true;
                 try { view.Show(); }
                 finally { libraryOpen = false; }
@@ -263,6 +263,7 @@ namespace Freefall
             };
             models.AddHandler(TextBox.TextChangedEvent, new TextChangedEventHandler((s, e) => {
                 ForgetTurns();
+                endpoint = "";
                 secret.Clear();
                 Get<CheckBox>("Saved").IsChecked = false;
                 Refresh();
@@ -351,10 +352,11 @@ namespace Freefall
                     if (code != 0 || models.Items.Count == 0) throw new InvalidOperationException("无法加载模型，请检查项目环境。");
                 }
                 if (closing) return;
+                projectModel = selected;
                 demo = (string)models.Items[0];
                 models.SelectedItem = smoke ? demo : selected;
                 ready = true;
-                if (!smoke) shareOne.IsChecked = options.Single;
+                if (!smoke) shareOne.IsChecked = options.Single || options.RequireWindow || options.ExcludedApps != "";
                 Refresh();
                 Status(Demo ? "就绪 · 可直接试用离线演示" : "已加载 .env · " + selected);
                 input.Focus();
@@ -466,7 +468,7 @@ namespace Freefall
             Refresh();
             try {
                 using (var vault = new Worker()) {
-                    var data = new { credential = forget ? "forget" : "save", provider = models.Text.Trim(),
+                    var data = new { endpoint, credential = forget ? "forget" : "save", provider = models.Text.Trim(),
                                      key = forget ? "" : secret.Password };
                     secret.Clear();
                     await vault.Submit(data);
@@ -561,22 +563,26 @@ namespace Freefall
             Visible("AppScope", Background && SelectedMode != Mode.Workspace);
             Get<CheckBox>("AppScope").IsEnabled = editable;
             Visible("Authorization", Background && !AppScope);
-            Get<ComboBox>("Authorization").IsEnabled = editable;
+            Get<ComboBox>("Authorization").IsEnabled = editable && !options.Strict;
+            Get<CheckBox>("Smart").IsEnabled = editable && !options.Strict;
+            Get<CheckBox>("LocalOnly").IsEnabled = editable && !Remote;
             Visible("NativeVoice", Cloud);
             Get<CheckBox>("Speak").IsEnabled = !NativeVoice;
             Visible("DecisionModel", (Drive || Background) && !Realtime && !LocalOnly && !Demo &&
                 Get<CheckBox>("Smart").IsChecked == true);
             Btn("PolishReply").IsEnabled = editable && !Demo && !LocalOnly;
-            Btn("WriteReply").IsEnabled = editable && !listing && !Drive && !Realtime && !AppScope && worker == null;
+            Btn("WriteReply").IsEnabled = options.AllowDrive && editable && !listing && !Drive && !Realtime && !AppScope && worker == null;
             Get<StackPanel>("ExecutionOptions").IsEnabled = editable;
-            memory.IsEnabled = editable && !Demo && !Cloud && !LocalOnly;
+            memory.IsEnabled = editable && !Remote && !Demo && !Cloud && !LocalOnly;
             Btn("NewChat").IsEnabled = editable;
-            models.IsEnabled = editable && !LocalOnly;
-            secret.IsEnabled = !Demo && editable && !Cloud && !LocalOnly;
-            Get<DockPanel>("Vault").IsEnabled = !Demo && editable && !Cloud && !LocalOnly;
+            models.IsEnabled = editable && !LocalOnly && !Remote;
+            secret.IsEnabled = !Remote && !Demo && editable && !Cloud && !LocalOnly;
+            Get<DockPanel>("Vault").IsEnabled = !Remote && !Demo && editable && !Cloud && !LocalOnly;
             mode.IsEnabled = editable && input.Text != replay;
             for (int i = 1; i < mode.Items.Count; i++)
-                ((ComboBoxItem)mode.Items[i]).IsEnabled = LocalOnly ? (Mode)i == Mode.Drive || (Mode)i == Mode.Background :
+                ((ComboBoxItem)mode.Items[i]).IsEnabled = Remote ? (Mode)i == Mode.Guide :
+                    !options.AllowDrive && (Mode)i != Mode.Guide && (Mode)i != Mode.Realtime ? false :
+                    LocalOnly ? (Mode)i == Mode.Drive || (Mode)i == Mode.Background :
                     !Demo || IsRealtime((Mode)i);
             Get<CheckBox>("AutoSend").IsEnabled = !Demo && editable;
             windows.IsEnabled = editable;
@@ -600,7 +606,8 @@ namespace Freefall
                 (Realtime ? Cloud || (Guide && !Demo && !String.IsNullOrWhiteSpace(models.Text)) :
                  Demo || (!String.IsNullOrWhiteSpace(input.Text) && (LocalOnly || !String.IsNullOrWhiteSpace(models.Text))));
             string scope = AppScope ? "所选进程的活动窗口和弹窗" : Private ? "所选窗口（支持移动和缩放）" : "鼠标所在的整个屏幕";
-            Get<TextBlock>("Disclosure").Text = LocalOnly ?
+            Get<TextBlock>("Disclosure").Text = Remote ? "独立 Brain · " + options.BrainUrl + " · 仅预演和指导，确认后共享任务和" + scope :
+                LocalOnly ?
                 "仅在本地解析指令并截取" + scope + "。不调用模型。无法识别时停止，实际操作仍需授权。" :
                 Realtime && Background ?
                 (Cloud ? LiveModel + " · 持续发送麦克风原声、当前窗口画面和控件信息。" +
@@ -615,7 +622,7 @@ namespace Freefall
                  " 只讲解和标注，连按两次 Esc 停止。建议佩戴耳机。") :
                 Drive && Private ? "单窗口共享不允许全局控制。请选后台、预演或指导模式。" :
                 Demo ? "离线演示 · 截取" + scope + "，按预设步骤预演。无需密钥，不上传、不点击。"
-                : models.Text + " · 将任务与" + scope + "的截图发给此模型。" +
+                : models.Text + (endpoint == "" ? "" : " · " + endpoint) + " · 将任务与" + scope + "的截图发给此模型。" +
                   (Background ? " 只在所选窗口操作可识别的控件。连按两次 Esc 停止。" :
                    Drive ? " 授权后可操作电脑。风险操作需按 Y 确认，连按两次 Esc 停止。" :
                    Guide ? " 只显示标注和说明。" : " 预演不会操作电脑。") +
@@ -700,7 +707,7 @@ namespace Freefall
                 shared = SelectedWindows();
                 activeWindow = 0;
                 recovery = new Recovery();
-                var request = new { dialogue = recovery.Dialogue, text = Demo ? "Demo" : input.Text.Trim(), provider = models.Text.Trim(),
+                var request = new { endpoint, policy = Privacy(), brain_url = Remote ? options.BrainUrl : "", dialogue = recovery.Dialogue, text = Demo ? "Demo" : input.Text.Trim(), provider = models.Text.Trim(),
                                     application_scope = AppScope, local_only = LocalOnly, motion_tolerance = options.Tolerance,
                                     smart = !Realtime && !LocalOnly && (Drive || Background) && Get<CheckBox>("Smart").IsChecked == true,
                                     overview = Overview, native_voice = NativeVoice,
@@ -712,7 +719,7 @@ namespace Freefall
                                     partners = shared.Skip(1).Select(i => i.Tag).ToArray(),
                                     background = Background, uia = Private && (!Demo || Cloud),
                                     saved = !Demo && Get<CheckBox>("Saved").IsChecked == true,
-                                    key = Cloud || LocalOnly ? "" : secret.Password, live = Drive, guide = Guide,
+                                    key = Remote || Cloud || LocalOnly ? "" : secret.Password, live = Drive, guide = Guide,
                                     archive, long_memory = remember, replay = !Realtime && input.Text == replay,
                                     live_drive = SelectedMode == Mode.LiveDrive,
                                     vision = Cloud && !Demo && Get<CheckBox>("Vision").IsChecked == true,
@@ -733,7 +740,9 @@ namespace Freefall
                 panel.Hide();
                 buddy.Show(home, "正在准备…");
                 buddy.Label("正在分析…", Buddy.State.Thinking);
-                int code = await RunRequest(writing ? (object)new { write_answer = Get<TextBox>("ReplyText").Text,
+                if (!smoke && !writing) ShowSharing((Realtime ? "麦克风 + " : "") + (AppScope ? "应用" : Private ? "窗口" : "屏幕"));
+                LogBrain(Remote ? "独立服务 · 请求开始" : "本机 · 请求开始");
+                int code = await RunRequest(writing ? (object)new { policy = Privacy(), write_answer = Get<TextBox>("ReplyText").Text,
                     window = request.window } : request, request.uia, request.window);
                 if (outcome == null) outcome = "任务未完成 · " + (code == 0 ? "没有结果" : "请检查模型和环境");
                 if (smoke && buddy.Visible) Smoke.Check(ink, Forms.Screen.FromHandle(handle).Bounds);
@@ -747,6 +756,8 @@ namespace Freefall
             }
             finally
             {
+                if (sharing != null) { var badge = sharing; sharing = null; badge.Close(); }
+                LogBrain(stopping ? "已撤销" : "请求结束");
                 recovery = null;
                 wake = null;
                 if (Realtime) {
@@ -827,6 +838,10 @@ namespace Freefall
             string text = msg.ContainsKey("text") ? (string)msg["text"] : "";
             switch ((string)msg["type"])
             {
+                case "connected":
+                    LogBrain("已连接独立 Brain");
+                    Status(text);
+                    break;
                 case "added":
                     shared = shared.Concat(new[] { new ComboBoxItem {
                         Content = (string)msg["title"], Tag = msg["identity"]
@@ -957,6 +972,7 @@ namespace Freefall
                     break;
                 case "storage_error": storageWarning = text; break;
                 case "error":
+                    LogBrain("请求失败");
                     if (recovery != null && msg.ContainsKey("recover")) recovery.Reason = (string)msg["recover"];
                     outcome = text; buddy.Label("执行失败", Buddy.State.Error); break;
                 case "cancelled": outcome = "已取消"; break;

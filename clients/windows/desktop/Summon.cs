@@ -47,7 +47,7 @@ namespace Freefall
         async void Summon()
         {
             if (summoning || inserting) return;
-            if (!options.Remember || worker != null || !ready || speech.Active) { ShowPanel(); return; }
+            if (options.ExcludedApps != "" || !options.Remember || worker != null || !ready || speech.Active) { ShowPanel(); return; }
             ForgetOrigin();
             var window = GetForegroundWindow();
             summoning = true;
@@ -78,7 +78,7 @@ namespace Freefall
         async void UseOrigin(string value)
         {
             var current = origin;
-            if (current == null || worker != null || inserting || speech.Active) return;
+            if (!options.AllowDrive || current == null || worker != null || inserting || speech.Active) return;
             inserting = true;
             try {
                 if (TitleOf(originalWindow) != originalTitle) throw new InvalidOperationException();

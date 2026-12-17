@@ -150,7 +150,8 @@ def _candidate_dirs(home: Path) -> list[str]:
 
 
 def ownership_issue() -> str | None:
-    """Windows needs a native ownership check before we can trust a CLI."""
+    if os.name == "nt":
+        return None
     if not hasattr(os, "getuid"):
         return (
             "Freefall could not find a trusted Codex CLI because file ownership checks "
@@ -161,6 +162,9 @@ def ownership_issue() -> str | None:
 
 def _safe_owner(path: Path) -> bool:
     """Owned by root or this user, not writable by others (or by a group that is not wheel/admin)."""
+    if os.name == "nt":
+        from ..agent_windows import safe_owner
+        return safe_owner(path)
     if ownership_issue():
         return False
     try:
@@ -182,6 +186,8 @@ def trusted_executable(path: str | Path) -> str | None:
     try:
         real = p.resolve(strict=True)
     except (OSError, RuntimeError):
+        return None
+    if os.name == "nt" and (p.suffix.lower() != ".exe" or real != p):
         return None
     if not real.is_file() or not os.access(real, os.X_OK):
         return None
@@ -220,6 +226,9 @@ def find_codex(config: Any = None, env: dict[str, str] | None = None, home: Path
     if explicit:
         p = os.path.expanduser(explicit)
         return trusted_executable(p) if os.path.isabs(p) else None
+    if os.name == "nt":
+        from ..agent_windows import find
+        return find("codex", env, home or Path.home())
     seen: set[str] = set()
     for folder in [*_candidate_dirs(home or Path.home()), *_path_dirs(env)]:
         if folder in seen or not _safe_owner(Path(folder)):
@@ -262,6 +271,12 @@ def child_env(codex: str, env: dict[str, str] | None = None, home: Path | None =
     `#!/usr/bin/env node`), the usual install folders and the system ones."""
     env = os.environ if env is None else env
     out = {k: v for k, v in env.items() if k in _ENV_KEEP or k.startswith("LC_")}
+    if os.name == "nt":
+        for key in ("SYSTEMROOT", "SYSTEMDRIVE", "USERPROFILE", "APPDATA", "LOCALAPPDATA", "TEMP", "TMP"):
+            if key in env:
+                out[key] = env[key]
+        out["PATH"] = os.path.dirname(codex) + os.pathsep + str(Path(env.get("SYSTEMROOT", "C:/Windows")) / "System32")
+        return out
     folders = [
         os.path.dirname(codex),
         os.path.dirname(os.path.realpath(codex)),
@@ -282,6 +297,7 @@ def _run(argv: list[str], timeout: float = 15) -> subprocess.CompletedProcess | 
     try:
         return subprocess.run(
             argv,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
             capture_output=True,
             text=True,
             timeout=timeout,
@@ -450,6 +466,7 @@ class ProcessTransport(Transport):
         try:
             self.proc = await asyncio.create_subprocess_exec(
                 *self.argv,
+                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
                 cwd=self.cwd,
                 env=self.env,
                 stdin=asyncio.subprocess.PIPE,

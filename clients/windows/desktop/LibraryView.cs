@@ -14,7 +14,7 @@ namespace Freefall
     sealed class LibraryView
     {
         readonly Window dialog = App.Load("Library.xaml");
-        readonly string provider;
+        readonly string provider, endpoint;
         readonly object target;
         readonly List<Map> runs = new List<Map>();
         readonly ListBox entries, notes;
@@ -31,10 +31,11 @@ namespace Freefall
             return new ListBoxItem { Tag = row, Content = new TextBlock { Text = label, TextWrapping = TextWrapping.Wrap } };
         }
 
-        public LibraryView(Window owner, string model, ComboBoxItem window)
+        public LibraryView(Window owner, string model, ComboBoxItem window, string address = "")
         {
             dialog.Owner = owner;
             dialog.Closing += (sender, e) => { if (!dialog.IsEnabled) e.Cancel = true; };
+            endpoint = address;
             provider = model;
             target = window == null ? null : window.Tag;
             entries = Get<ListBox>("Runs");
@@ -99,7 +100,7 @@ namespace Freefall
                 using (var client = new Worker()) {
                     var values = new { long_memory = Get<CheckBox>("Remember").IsChecked == true,
                                        archive = Get<CheckBox>("Archive").IsChecked == true };
-                    await client.Submit(new { library = op, kind, id, provider, window = target, values,
+                    await client.Submit(new { library = op, kind, id, provider, endpoint, window = target, values,
                                               text = Get<TextBox>("Note").Text });
                     var history = new List<Map>();
                     var memory = new List<Map>();

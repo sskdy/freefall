@@ -20,6 +20,7 @@ from .act.mapping import Mapping
 from .cli import DEFAULT_PING_MODELS, _config_from_args, _run_async, build_parser
 from .commands import POINTER, describe_command
 from .config import DEFAULT_BASE_URLS, DEFAULT_KEY_ENVS, check_base_url, load_config, split_spec
+from .desktop_center import brain_url, enforce, process_name, profile
 from .desktop_keys import update_key, use_key
 from .providers import VENDORS
 from .redact import redact
@@ -67,7 +68,7 @@ def project_env(path: Path):
     values = dotenv_values(path, encoding="utf-8-sig", interpolate=False) if path.is_file() else {}
     selected = (values.get("FREEFALL_PROVIDER") or "").strip() or DEMO
     vendor, model = split_spec(selected)
-    if vendor not in VENDORS or not model or not selected.isprintable():
+    if vendor not in VENDORS or (not model and vendor not in ("chatgpt", "codex")) or not selected.isprintable():
         raise ValueError(".env 中的 FREEFALL_PROVIDER 应为 vendor:model")
     allowed = {key for names in DEFAULT_KEY_ENVS.values() for key in names}
     allowed.update({"FREEFALL_PROVIDER", "FREEFALL_LIVE_PROVIDER", "FREEFALL_DECISION_PROVIDER"})
@@ -200,7 +201,7 @@ def prepare(data):
     scripted = split_spec(spec)[0] == "fake"
     if vision and (scripted or not model):
         raise ValueError("视觉辅助需要实时模型和支持图片的规划模型")
-    if scripted and (live or guide or background or spec != DEMO) and not model and not local_only:
+    if scripted and not data.get("brain_url") and (live or guide or background or spec != DEMO) and not model and not local_only:
         raise ValueError("Demo is available only in preview")
     live = live or background
     args = build_parser().parse_args(["run", "--live" if live else "--dry-run"])
@@ -222,10 +223,17 @@ def prepare(data):
     args.realtime = realtime
     args.live_model = model
     args.vision = vision
-    args.memory = data.get("memory") is True and not scripted and not model
+    args.memory = data.get("memory") is True and not scripted and not model and not data.get("brain_url")
     args.history = data.get("history") if args.memory else None
     args.quiet = True
+    args.excluded = enforce(data, [window, *partners] if window else [], drive=live,
+                            relaxed=smart or navigation or bool(AUTHORIZATION.get(authorization)))
+    args.brain_url = brain_url(data["brain_url"]) if data.get("brain_url") else ""
+    if args.brain_url and (live or realtime or local_only or data.get("replay")):
+        raise ValueError("独立 Brain 仅支持预演和指导，请清空地址后使用本机控制或 Live")
     cfg = _config_from_args(args)
+    if not local_only and not args.brain_url:
+        profile(cfg, data)
     cfg.dry_run = not live
     cfg.confirmations = True
     cfg.risk_check = "mutating"
@@ -499,6 +507,7 @@ class Desktop:
 
             return await write_answer(self, data)
         args, cfg = prepare(data)
+        self.excluded = args.excluded
         from .desktop_health import context
 
         self.recovery = context(data.get("dialogue", [])) if args.realtime else ""
@@ -508,7 +517,7 @@ class Desktop:
         self.authorization = args.authorization
         if data.get("replay") and (args.live or args.realtime or args.guide):
             raise ValueError("历史任务仅支持预演")
-        if (data.get("long_memory") is True or data.get("archive") is True) and (
+        if not args.brain_url and (data.get("long_memory") is True or data.get("archive") is True) and (
             args.local_only or args.live_model or split_spec(cfg.provider)[0] != "fake"
         ):
             from .desktop_library import Journal
@@ -542,7 +551,12 @@ class Desktop:
 
         self.system_actions = SystemActions(private=args.window is not None)
         self.vision = args.vision
-        if not args.realtime and not args.guide and (args.local_only or args.provider != DEMO):
+        if args.brain_url:
+            scope = "所选窗口" if args.window else "整个屏幕"
+            if not await self.ask(f"向 {args.brain_url} 及其配置的模型发送任务文字和{scope}画面？仅预演或指导，不允许输入。"):
+                self.send({"type": "cancelled"})
+                return 1
+        if not args.brain_url and not args.realtime and not args.guide and (args.local_only or args.provider != DEMO):
             args.instant = self.local.route(args)
             if not args.instant and args.local_only:
                 raise ValueError("未识别的本地指令，未发送给模型")
@@ -557,7 +571,8 @@ class Desktop:
                 # verifier uses the same vendor. Resolve it from project settings.
                 self.decision_config = load_config(overrides={"provider": args.decision_provider})
         if not args.live_model and not args.instant:
-            use_key(cfg, data.get("key"), saved=data.get("saved") is True)
+            if not args.brain_url:
+                use_key(cfg, data.get("key"), saved=data.get("saved") is True)
             if args.smart:
                 from .cli import _vendor_has_key
 
@@ -661,6 +676,8 @@ class Desktop:
             options = await asyncio.to_thread(choices)
         # Only the local picker sees captions. Discovery grants no access to pixels.
         candidates = list(related(current.identity, selected, options, include_owned=True))
+        if getattr(self, "excluded", None):
+            candidates = [c for c in candidates if process_name(WindowId.parse(c["window"])) not in self.excluded]
         if not candidates:
             return False
         labels = [f"{' '.join(item['title'].split())} · {item['window']['hwnd']}" for item in candidates]
@@ -742,11 +759,29 @@ async def session(ui, fd):
         probes = {"capture": {"屏幕捕获": capture}, "input": {"麦克风权限": probe_input}}.get(first["diagnose"])
         ui.send(dict(type="health", checks=await asyncio.to_thread(report, probes)))
         return 0
+    if isinstance(first, dict) and "accounts" in first:
+        from . import accounts
+
+        found = await asyncio.to_thread(accounts.detect)
+        states = {
+            accounts.SIGNED_IN: "已登录", accounts.SIGNED_OUT: "未登录", accounts.API_KEY_ONLY: "仅 API Key",
+            accounts.UNKNOWN: "未知", accounts.TIMED_OUT: "检测超时", accounts.MISSING: "未找到",
+        }
+        ui.send(dict(type="accounts", text=" · ".join(f"{k} {states[v]}" for k, v in found.items())))
+        return 0
+    if isinstance(first, dict) and "probe_brain" in first:
+        from .desktop_remote import probe
+        provider = await probe(brain_url(first["probe_brain"]))
+        ui.send(dict(type="brain", text="连接成功 · " + provider))
+        return 0
     if isinstance(first, dict) and "ping" in first:
         from .cli import _ping
 
         spec = first["ping"]
         cfg = load_config(overrides={"provider": spec})
+        profile(cfg, first)
+        if first.get("key") or first.get("saved"):
+            use_key(cfg, first.get("key"), saved=first.get("saved") is True)
         try:
             async with asyncio.timeout(20):
                 ok, detail = await _ping(spec, cfg)
@@ -762,10 +797,12 @@ async def session(ui, fd):
         from .desktop_library import Library
 
         cfg = load_config(overrides={"provider": first["provider"]})
+        profile(cfg, first)
         Library(cfg.data_dir).respond(first, cfg, ui.send)
         return 0
     if isinstance(first, dict) and "credential" in first:
         cfg = load_config(overrides={"provider": first["provider"]})
+        profile(cfg, first)
         update_key(cfg, first["credential"], first.get("key"))
         ui.send({"type": "credential"})
         return 0

@@ -1,5 +1,28 @@
 # Freefall for Windows
 
+## Connections and permissions
+
+In **设置 → 模型**, check local CLI status or choose the existing Codex
+ChatGPT login. Claude and Antigravity only report status. Configure their
+respective API providers separately. Save named planner profiles and apply
+to switch for this session. Startup still uses the project `.env`. A custom
+URL requires `openai-compatible:model` and a separate temporary or Windows
+credential. Profiles never contain keys. Deleting one leaves its credential
+in Windows Credential Manager.
+
+**设置 → Brain** defaults to the private worker. To test a separate server,
+run `.venv/Scripts/freefall.exe serve --provider fake:demo` and enter
+`ws://127.0.0.1:8765/v1/session`. Use a trusted WSS endpoint outside
+loopback. Each preview or guide task asks before sending text and frames
+and opens a fresh session. The server chooses its own provider. The app
+does not forward planner keys or local history. The connection log keeps
+the latest 100 events in memory. Clear the URL for Live or desktop control.
+
+**设置 → 隐私** controls desktop input, local speech and sharing scope.
+Excluded executable names require selecting individual windows and disable
+remembering the original selection. They cannot hide content embedded in
+an allowed window. Stop sharing from the red indicator or double Escape.
+
 ## Desktop preview
 
 The Chinese-language desktop app uses WPF and the existing Windows Python

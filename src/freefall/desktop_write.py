@@ -27,7 +27,11 @@ async def write_answer(ui, data):
     text = data["write_answer"]
     if not isinstance(text, str) or not text.strip() or "\0" in text or len(text) > MAX_TYPE_CHARS:
         raise ValueError(f"请提供非空纯文本，最多 {MAX_TYPE_CHARS} 字")
-    target = bind(WindowId.parse(data.get("window")))
+    from .desktop_center import enforce
+
+    selected = WindowId.parse(data.get("window"))
+    enforce(data, [selected], drive=True)
+    target = bind(selected)
     d = target.display
     controls = Controls(ui.automation, d)
     table = await controls.wait_for(1, d.width_pt, d.height_pt)

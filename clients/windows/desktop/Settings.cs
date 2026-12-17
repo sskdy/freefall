@@ -92,6 +92,7 @@ namespace Freefall
                 var planner = Pref<ComboBox>("Planner");
                 planner.ItemsSource = models.Items.Cast<string>().ToArray();
                 planner.Text = models.Text;
+                var profiles = InitCenter(planner);
                 Pref<TextBox>("Decision").Text = Field("DecisionProvider");
                 Pref<TextBox>("Live").Text = Field("LiveModel");
                 var keys = options.Keys.ToArray();
@@ -132,7 +133,9 @@ namespace Freefall
                     Notice("正在测试连接…");
                     try {
                         using (var child = new Worker()) {
-                            await child.Submit(new { ping = planner.Text.Trim() });
+                            var draft = Draft();
+                            await child.Submit(new { ping = draft.Provider, endpoint = draft.Endpoint,
+                                key = Pref<PasswordBox>("ProfileKey").Password, saved = draft.Saved });
                             await child.Read(msg => { if (owner == settings) Notice((string)msg["text"]); });
                         }
                     } catch (Exception ex) { if (owner == settings) Notice(ex.Message); }
@@ -142,7 +145,11 @@ namespace Freefall
                     try {
                         string spec = planner.Text.Trim();
                         if (spec.Length == 0 || spec.Length > 160) throw new ArgumentException("请选择规划模型");
+                        var draft = Draft();
                         Bind(new DesktopOptions {
+                            BrainUrl = Address(Pref<TextBox>("BrainUrl").Text, "wss", "ws"), Profiles = profiles.ToArray(),
+                            AllowDrive = Checked("AllowDrive"), Strict = Checked("Strict"), RequireWindow = Checked("RequireWindow"),
+                            LocalVoice = Checked("LocalVoice"), ExcludedApps = Pref<TextBox>("ExcludedApps").Text.Trim(),
                             Keys = keys, Tray = Checked("Tray"), Single = Checked("Single"),
                             Theme = Pref<ComboBox>("Theme").SelectedIndex, Tolerance = (int)Pref<Slider>("Tolerance").Value,
                             Buddy = Checked("Buddy"), Follow = Checked("Follow"), Draw = Checked("Draw"),
@@ -150,6 +157,21 @@ namespace Freefall
                         }, Checked("Startup"));
                         ApplyAppearance();
                         if (spec != models.Text) models.Text = spec;
+                        if (endpoint != draft.Endpoint || Remote) ForgetTurns();
+                        endpoint = draft.Endpoint;
+                        secret.Password = Pref<PasswordBox>("ProfileKey").Password;
+                        Get<CheckBox>("Saved").IsChecked = draft.Saved;
+                        if (!options.AllowDrive || options.ExcludedApps != "") ForgetOrigin();
+                        if (options.LocalVoice) Silence();
+                        if ((Remote && (Realtime || Drive || Background)) || (!options.AllowDrive && (Drive || Background)))
+                            SelectedMode = Mode.Preview;
+                        if (Remote) Get<CheckBox>("LocalOnly").IsChecked = false;
+                        if (options.Strict) {
+                            Get<CheckBox>("Smart").IsChecked = false;
+                            Get<ComboBox>("Authorization").SelectedIndex = 0;
+                        }
+                        if (options.RequireWindow || options.ExcludedApps != "") shareOne.IsChecked = true;
+                        Refresh();
                         Get<TextBox>("DecisionProvider").Text = Pref<TextBox>("Decision").Text.Trim();
                         Get<TextBox>("LiveModel").Text = Pref<TextBox>("Live").Text.Trim();
                         settings.Close();
@@ -162,6 +184,19 @@ namespace Freefall
                 voice.IsExpanded = true;
                 if (smoke) {
                     settings.Loaded += async delegate {
+                        var address = Pref<TextBox>("Endpoint");
+                        var password = Pref<PasswordBox>("ProfileKey");
+                        planner.Text = "openai-compatible:smoke";
+                        address.Text = "https://example.org/v1";
+                        password.Password = "temporary";
+                        Pref<CheckBox>("UseVault").IsChecked = true;
+                        address.Text = "https://example.net/v1";
+                        if (password.Password.Length != 0 || Draft().Saved || Draft().Endpoint != address.Text)
+                            throw new InvalidOperationException("Profile credential scope failed");
+                        ShowSharing("测试");
+                        var indicator = sharing;
+                        sharing = null;
+                        indicator.Close();
                         Box("SpeechEngine").SelectedIndex = 2;
                         ConfigureInput();
                         if (speech.InputEngine != "local") throw new InvalidOperationException("Local engine was not selected");

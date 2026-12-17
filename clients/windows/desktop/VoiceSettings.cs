@@ -42,7 +42,7 @@ namespace Freefall
         {
             speech.Microphone = Choice("Microphone");
             speech.Recognizer = (string)Choice("Recognizer");
-            speech.InputEngine = Box("SpeechEngine").SelectedIndex == 2 ? "local" :
+            speech.InputEngine = options.LocalVoice || Box("SpeechEngine").SelectedIndex == 2 ? "local" :
                 Box("SpeechEngine").SelectedIndex == 1 ? "whisper" : "windows";
             speech.Model = speech.InputEngine == "local" ? localModel : Field("WhisperModel");
             speech.Language = Field("WhisperLanguage");
@@ -190,7 +190,7 @@ namespace Freefall
 
         async void Narrate(string text)
         {
-            if (CloudVoice) {
+            if (CloudVoice && !options.LocalVoice) {
                 StopAudio();
                 int ticket = narration;
                 try {

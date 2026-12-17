@@ -744,7 +744,7 @@ async def _run_async(args, cfg: Config, *, desktop=None) -> int:
 
     streaming = getattr(args, "live_model", "") if desktop is not None else ""
     local_request = desktop is not None and getattr(args, "instant", None) is not None
-    if local_request:
+    if local_request or getattr(args, "brain_url", ""):
         from .server.session import NoModel
 
         provider = NoModel()
@@ -1042,7 +1042,10 @@ async def _run_async(args, cfg: Config, *, desktop=None) -> int:
         request = tasks.add(task_text, activate=True)
         brain.note_task_id = request.id
         out(f"task: {task_text}")
-        if local_request:
+        if getattr(args, "brain_url", ""):
+            from .desktop_remote import run
+            result = await run(args, brain, killswitch, cfg.max_seconds, desktop)
+        elif local_request:
             result = await desktop.local.run(args, brain, display)
         else:
             result = await brain.run(task_text)
