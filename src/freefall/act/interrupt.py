@@ -19,6 +19,22 @@ from .quartz import OUR_TAG
 ESC_KEYCODE = 0x1B if sys.platform == "win32" else 53
 
 
+class MotionFilter:
+    """Measure from the last accepted position so slow motion still interrupts."""
+
+    def __init__(self, radius: int):
+        self.radius = radius
+        self.origin: tuple[int, int] | None = None
+
+    def accept(self, x: int, y: int, tagged: bool) -> bool:
+        if not tagged and self.radius and self.origin is not None:
+            a, b = self.origin
+            if (x - a) ** 2 + (y - b) ** 2 <= self.radius**2:
+                return False
+        self.origin = (x, y)
+        return True
+
+
 class UserInputMonitor:
     def __init__(
         self,
@@ -26,7 +42,9 @@ class UserInputMonitor:
         # (kind, keycode, at): `at` is the event's time.monotonic.
         on_user_input: Callable[[str, int | None, float], None] | None = None,
         on_kill: Callable[[], None] | None = None,
+        motion_tolerance: int = 0,
     ):
+        self.motion = MotionFilter(motion_tolerance)
         self.killswitch = killswitch
         self.on_user_input = on_user_input
         self.on_kill = on_kill

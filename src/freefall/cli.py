@@ -946,6 +946,7 @@ async def _run_async(args, cfg: Config, *, desktop=None) -> int:
         on_user_input = watch_user_input(brain, executor, loop)
         monitor = UserInputMonitor(
             killswitch,
+            motion_tolerance=getattr(args, "motion_tolerance", 0),
             on_user_input=on_user_input if live and not background else None,
             on_kill=lambda: loop.call_soon_threadsafe(out, "KILL SWITCH: Esc x2, stopping")
             if desktop is None

@@ -188,7 +188,49 @@ with tabs between columns and newlines between rows. PowerPoint replaces
 all text in the selected text box. Copy the reply manually if the target
 does not expose a compatible editor.
 
+### Desktop settings and returning to an editor
+
+Open **设置** in the panel or tray. **通用** controls login startup, starting
+in the tray, the panel theme, the default sharing scope and mouse takeover
+tolerance. The default is zero. The slider affects movement in physical
+pixels only. Mouse buttons, scrolling, keys and the double-Esc stop still
+work. Use the storage button to manage memory and task history.
+
+**快捷键** records the panel (Ctrl+Alt+Space), hold-to-talk (Ctrl+Alt+V)
+and stop (Ctrl+Alt+S) shortcuts. Save to apply. Conflicting assignments
+leave your existing bindings in place. Desktop preferences live in the
+current user's registry under `Software\Freefall\Desktop`. The model tab
+sets the planner, verifier and Live choices for this session. Testing the
+planner sends a short fixed prompt with project credentials and may incur
+charges. It sends no screenshots, task content or microphone audio.
+
+**助手** controls visibility, pointer following while idle, movement speed,
+drawing and capture exclusion. **记住原输入框和选区** is opt-in. Put
+the caret in a supported edit control or select text and summon the panel
+with its shortcut. The local helper keeps one snapshot for up to five
+minutes. **填入草稿** prepares a polish, translation or summary request for
+review. Check the sharing scope before sending it. **写回输入** and
+**写回答案** preview the exact text for confirmation and check the original
+window, control and range again. This path supports standard edit controls,
+compatible UI Automation fields and Word main document selections. Password
+fields and ambiguous selections are skipped. If verification fails, check
+the original window before trying again.
+
 ### Voice preferences
+
+In **设置 → 本地模型**, pick a model and use **下载 / 修复**, then
+**启用听写**. The Windows MSI dependency lock includes the CPU inference
+runtime. For a source install on Windows x64 with Python 3.11–3.13 include
+the optional `local-stt` extra alongside `dev` in the setup command.
+Whisper Small and Turbo support multilingual dictation. The same pinned
+model catalog and SHA-256 checks are used on macOS. Downloads come from
+Hugging Face into `%USERPROFILE%\.freefall\models` by default.
+Cancellation waits for the current network read. Verified files are
+reused on retry. **校验** checks all model files. **移除** removes the
+catalog files for one model. **切回 Windows 听写** switches back explicitly.
+Offline dictation transcribes locally, including in Live guidance without
+a realtime model. Submitting a task can still share text and screenshots.
+
 
 Expand **语音设置** to choose the microphone for dictation and Live.
 Refresh after connecting a device. If a selected device's index or name
@@ -588,7 +630,7 @@ to start it on loopback.
   setuptools.
 - **Still unsigned:** the client and the compiled parts of some dependency
   wheels (cffi, cryptography, msgpack, pillow, pydantic-core, pywin32,
-  rpds-py, websockets). The build prints them; Smart App Control judges those
+  rpds-py, websockets, numpy, onnxruntime). The build prints them; Smart App Control judges those
   by reputation.
 - **Isolated brain:** `freefall-brain.cmd` runs `python.exe -I -B`, so user
   site-packages, `PYTHONPATH` and `PYTHONUSERBASE` cannot load code into it.

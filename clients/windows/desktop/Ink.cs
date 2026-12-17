@@ -18,7 +18,14 @@ namespace Freefall
         const double Lifetime = 6;
         readonly Canvas canvas = new Canvas { ClipToBounds = true };
         readonly Window surface;
-        readonly bool excluded;
+        bool excluded;
+        bool enabled = true;
+        public void Configure(DesktopOptions prefs)
+        {
+            Clear();
+            enabled = prefs.Draw;
+            excluded = Buddy.Privacy(surface, prefs.Exclude);
+        }
         readonly List<Mark> marks = new List<Mark>();
         public bool Visible { get { return surface.IsVisible; } }
         public event Action<bool> VisibilityChanged;
@@ -227,6 +234,7 @@ namespace Freefall
                          string anchor = null)
         {
             if (shape == "clear") { Clear(); return; }
+            if (!enabled) return;
             if (!excluded) throw new InvalidOperationException("Windows 无法从截图中排除标记层。");
             style = style ?? new Dictionary<string, object>();
             var p = geometry.Cast<object>().Select(Convert.ToDouble).ToArray();

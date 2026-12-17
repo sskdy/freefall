@@ -1,0 +1,304 @@
+using System;
+using System.Collections;
+using System.Linq;
+using System.Threading.Tasks;
+using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Input;
+using System.Windows.Interop;
+using System.Windows.Media;
+using System.Windows.Threading;
+using Microsoft.Win32;
+using Map = System.Collections.Generic.Dictionary<string, object>;
+
+namespace Freefall
+{
+    sealed partial class App
+    {
+        Window settings;
+        T Pref<T>(string id) where T : class { return (T)settings.FindName(id); }
+        Button ButtonFor(string id) { return Pref<Button>(id); }
+        bool Checked(string id) { return Pref<CheckBox>(id).IsChecked == true; }
+        void Notice(string text) { Pref<TextBlock>("Notice").Text = text; }
+        readonly DispatcherTimer follow = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(80) };
+
+        static Brush Palette(string hex) { return (Brush)new BrushConverter().ConvertFromString(hex); }
+
+        void ApplyAppearance()
+        {
+            buddy.Configure(options);
+            ink.Configure(options);
+            if (!options.Remember) ForgetOrigin();
+            if (options.Buddy && options.Follow) follow.Start(); else follow.Stop();
+            bool dark = options.Theme == 1;
+            if (options.Theme == 2) {
+                using (var key = Registry.CurrentUser.OpenSubKey(@"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize"))
+                    dark = key != null && Object.Equals(key.GetValue("AppsUseLightTheme"), 0);
+            }
+            Get<Border>("Card").Background = dark ? Palette("#19202D") : Brushes.White;
+            panel.Foreground = dark ? Brushes.WhiteSmoke : Palette("#15171C");
+            panel.Resources["Muted"] = dark ? Palette("#C1CBE0") : Palette("#5A606C");
+            panel.Resources["Text"] = panel.Foreground;
+            foreach (string name in new[] { "Compose", "ReplyCard", "Feedback" })
+                Get<Border>(name).Background = dark ? Palette("#2B3547") :
+                    Palette(name == "Feedback" ? "#FFF3ED" : "#F4F5F8");
+            foreach (string name in new[] { "Task", "ReplyText" })
+                Get<TextBox>(name).Foreground = panel.Foreground;
+        }
+
+        void FollowPointer(object sender, EventArgs args)
+        {
+            if (panel.IsVisible || worker != null || closing || summoning) return;
+            var at = System.Windows.Forms.Cursor.Position;
+            var point = new Point(at.X + 24, at.Y + 24);
+            if (!buddy.Visible) buddy.Show(point, "Freefall");
+            else buddy.Fly(point);
+        }
+
+        // Registered combinations may arrive as WM_HOTKEY instead of KeyDown.
+        bool RecordExisting(ShortcutAction action)
+        {
+            var field = Keyboard.FocusedElement as TextBox;
+            var record = field == null ? null : field.Tag as Action<Shortcut>;
+            if (record == null || !settings.IsActive) return false;
+            record(options.Keys[(int)action]);
+            return true;
+        }
+
+        void ShowSettings()
+        {
+            if (!ready || worker != null || speech.Active || settings != null || libraryOpen || saving) return;
+            var voice = Get<Expander>("VoiceSettings");
+            var parent = (Panel)voice.Parent;
+            int index = parent.Children.IndexOf(voice);
+            bool expanded = voice.IsExpanded, storage = false;
+            try {
+                settings = Load("Settings.xaml");
+                settings.Owner = panel;
+                settings.MaxHeight = SystemParameters.WorkArea.Height;
+                SetWindowDisplayAffinity(new WindowInteropHelper(settings).EnsureHandle(), Buddy.ExcludeFromCapture);
+                Pref<CheckBox>("Startup").IsChecked = DesktopOptions.Startup;
+                Pref<CheckBox>("Tray").IsChecked = options.Tray;
+                Pref<CheckBox>("Single").IsChecked = options.Single;
+                Pref<CheckBox>("Buddy").IsChecked = options.Buddy;
+                Pref<CheckBox>("Follow").IsChecked = options.Follow;
+                Pref<CheckBox>("Draw").IsChecked = options.Draw;
+                Pref<CheckBox>("Exclude").IsChecked = options.Exclude;
+                Pref<CheckBox>("Remember").IsChecked = options.Remember;
+                Pref<Slider>("Speed").Value = options.Speed;
+                Pref<Slider>("Tolerance").Value = options.Tolerance;
+                Pref<ComboBox>("Theme").SelectedIndex = options.Theme;
+                var planner = Pref<ComboBox>("Planner");
+                planner.ItemsSource = models.Items.Cast<string>().ToArray();
+                planner.Text = models.Text;
+                Pref<TextBox>("Decision").Text = Field("DecisionProvider");
+                Pref<TextBox>("Live").Text = Field("LiveModel");
+                var keys = options.Keys.ToArray();
+                var fields = Pref<StackPanel>("KeyFields");
+                foreach (string label in new[] { "打开或收起面板", "按住说话", "停止任务" }) {
+                    int i = fields.Children.Count / 2;
+                    var box = new TextBox { IsReadOnly = true, Text = keys[i].ToString() };
+                    fields.Children.Add(new TextBlock { Text = label });
+                    fields.Children.Add(box);
+                    Action<Shortcut> record = shortcut => {
+                        keys[i] = shortcut;
+                        box.Text = shortcut.ToString();
+                        Notice("保存后生效");
+                    };
+                    box.Tag = record;
+                    box.PreviewKeyDown += (s, e) => {
+                        if (e.Key == Key.Tab || e.Key == Key.Escape) return;
+                        e.Handled = true;
+                        var k = e.Key == Key.System ? e.SystemKey : e.Key;
+                        if (!Shortcut.Valid(k, Keyboard.Modifiers)) { Notice("请加入 Ctrl、Alt 或 Win"); return; }
+                        record(new Shortcut { Key = k, Mods = Keyboard.Modifiers });
+                    };
+                }
+                ButtonFor("Defaults").Click += delegate {
+                    keys = new DesktopOptions().Keys;
+                    for (int i = 0; i < keys.Length; i++) ((TextBox)fields.Children[2*i+1]).Text = keys[i].ToString();
+                };
+                ButtonFor("Storage").Click += delegate { storage = true; settings.Close(); };
+                ButtonFor("Ping").Click += async delegate {
+                    var owner = settings;
+                    ButtonFor("Ping").IsEnabled = false;
+                    if (planner.Text.Trim() == demo) {
+                        Notice("当前是离线演示，请先选择要测试的规划模型。");
+                        ButtonFor("Ping").IsEnabled = true;
+                        return;
+                    }
+                    Notice("正在测试连接…");
+                    try {
+                        using (var child = new Worker()) {
+                            await child.Submit(new { ping = planner.Text.Trim() });
+                            await child.Read(msg => { if (owner == settings) Notice((string)msg["text"]); });
+                        }
+                    } catch (Exception ex) { if (owner == settings) Notice(ex.Message); }
+                    finally { if (owner == settings) ButtonFor("Ping").IsEnabled = true; }
+                };
+                ButtonFor("Apply").Click += delegate {
+                    try {
+                        string spec = planner.Text.Trim();
+                        if (spec.Length == 0 || spec.Length > 160) throw new ArgumentException("请选择规划模型");
+                        Bind(new DesktopOptions {
+                            Keys = keys, Tray = Checked("Tray"), Single = Checked("Single"),
+                            Theme = Pref<ComboBox>("Theme").SelectedIndex, Tolerance = (int)Pref<Slider>("Tolerance").Value,
+                            Buddy = Checked("Buddy"), Follow = Checked("Follow"), Draw = Checked("Draw"),
+                            Remember = Checked("Remember"), Exclude = Checked("Exclude"), Speed = Pref<Slider>("Speed").Value
+                        }, Checked("Startup"));
+                        ApplyAppearance();
+                        if (spec != models.Text) models.Text = spec;
+                        Get<TextBox>("DecisionProvider").Text = Pref<TextBox>("Decision").Text.Trim();
+                        Get<TextBox>("LiveModel").Text = Pref<TextBox>("Live").Text.Trim();
+                        settings.Close();
+                    } catch (Exception ex) { Notice(ex.Message); }
+                };
+                InitModelManager();
+                parent.Children.Remove(voice);
+                Pref<ContentControl>("VoiceHost").Content = voice;
+                voice.IsExpanded = true;
+                if (smoke) {
+                    settings.Loaded += async delegate {
+                        Box("SpeechEngine").SelectedIndex = 2;
+                        ConfigureInput();
+                        if (speech.InputEngine != "local") throw new InvalidOperationException("Local engine was not selected");
+                        Box("SpeechEngine").SelectedIndex = 0;
+                        await Manage("catalog");
+                        settings.Close();
+                    };
+                }
+                settings.ShowDialog();
+                if (smoke && Pref<ListBox>("SpeechModels").Items.Count == 0)
+                    throw new InvalidOperationException(Pref<TextBlock>("Job").Text);
+            } catch (Exception ex) { if (smoke) throw; Status(ex.Message); }
+            finally {
+                if (voice.Parent != parent) {
+                    Pref<ContentControl>("VoiceHost").Content = null;
+                    parent.Children.Insert(index, voice);
+                }
+                voice.IsExpanded = expanded;
+                settings = null;
+                Refresh();
+            }
+            if (storage) Btn("Library").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        }
+
+        Worker modelJob;
+        bool runtimeReady;
+        string Spec { get {
+            var item = Pref<ListBox>("SpeechModels").SelectedItem as ListBoxItem;
+            return item == null ? "" : (string)((Map)item.Tag)["spec"];
+        } }
+
+        void ModelButtons()
+        {
+            bool idle = modelJob == null;
+            var item = Pref<ListBox>("SpeechModels").SelectedItem as ListBoxItem;
+            var model = item == null ? null : (Map)item.Tag;
+            bool installed = model != null && (bool)model["installed"];
+            ButtonFor("Install").IsEnabled = idle && model != null;
+            ButtonFor("Use").IsEnabled = idle && installed && runtimeReady;
+            ButtonFor("Verify").IsEnabled = idle && installed;
+            ButtonFor("Remove").IsEnabled = idle && model != null && (bool)model["partial"];
+            ButtonFor("Reload").IsEnabled = ButtonFor("Apply").IsEnabled = idle;
+            Pref<ListBox>("SpeechModels").IsEnabled = idle;
+        }
+
+        void UseModel(string spec)
+        {
+            try {
+                int index = spec.Length > 0 ? 2 : 0;
+                using (var key = Registry.CurrentUser.CreateSubKey(VoicePath)) {
+                    key.SetValue("LocalModel", spec);
+                    key.SetValue("SpeechEngine", index);
+                }
+                SetLocalModel(spec);
+                Box("SpeechEngine").SelectedIndex = index;
+                Notice("已保存听写引擎 · " + (index == 0 ? "Windows" : spec));
+            } catch (Exception ex) { Notice(ex.Message); }
+        }
+
+        void InitModelManager()
+        {
+            var list = Pref<ListBox>("SpeechModels");
+            list.SelectionChanged += delegate { ModelButtons(); };
+            ButtonFor("Use").Click += delegate { UseModel(Spec); };
+            ButtonFor("Fallback").Click += delegate { UseModel(""); };
+            ButtonFor("CancelJob").Click += delegate { CancelModel(); };
+            foreach (string id in new[] { "Install", "Verify", "Remove", "Reload" })
+                ButtonFor(id).Click += async delegate {
+                    if (id == "Remove" && MessageBox.Show(settings, "移除 " + Spec + " 的本地模型文件？",
+                        "Freefall", MessageBoxButton.OKCancel, MessageBoxImage.Warning, MessageBoxResult.Cancel) != MessageBoxResult.OK) return;
+                    await Manage(id == "Reload" ? "catalog" : id.ToLowerInvariant());
+                };
+            settings.Closing += (s,e) => {
+                if (modelJob != null) { e.Cancel = true; storageClosePending = true; CancelModel(); }
+            };
+            Pref<TabControl>("Tabs").SelectionChanged += async (s,e) => {
+                if (e.Source == s && Pref<TabItem>("LocalTab").IsSelected && list.Items.Count == 0 && modelJob == null) await Manage("catalog");
+            };
+            ModelButtons();
+        }
+
+        bool storageClosePending;
+        void CancelModel()
+        {
+            if (modelJob == null) return;
+            ButtonFor("CancelJob").IsEnabled = false;
+            Pref<TextBlock>("Job").Text = "正在取消，等待当前网络读取结束…";
+            modelJob.Send(new { cancel = true });
+        }
+
+        async Task Manage(string action)
+        {
+            if (modelJob != null) return;
+            string spec = Spec;
+            var progress = Pref<ProgressBar>("Progress");
+            var status = Pref<TextBlock>("Job");
+            progress.Value = 0;
+            status.Text = "处理中…";
+            try {
+                using (modelJob = new Worker()) {
+                    ModelButtons();
+                    ButtonFor("CancelJob").IsEnabled = action == "install" || action == "verify";
+                    await modelJob.Submit(new { voice = action, model = spec });
+                    int code = await modelJob.Read(msg => {
+                        switch ((string)msg["type"]) {
+                            case "progress": progress.Value = (int)msg["percent"]; break;
+                            case "error": throw new InvalidOperationException((string)msg["text"]);
+                            case "catalog":
+                                runtimeReady = (bool)msg["ready"];
+                                var providers = ((IEnumerable)msg["providers"]).Cast<string>().ToArray();
+                                string adapters = String.Join(", ", ((IEnumerable)msg["adapters"]).Cast<string>());
+                                Pref<TextBlock>("Hardware").Text = (runtimeReady ?
+                                    "本机 CPU · " + msg["cpu"] + " 逻辑核心 · 可用后端 " + String.Join(", ", providers) :
+                                    "缺少 ONNX 运行环境，请安装项目的 local-stt 依赖或切回 Windows 听写。") +
+                                    (adapters.Length == 0 ? "" : "\n显示适配器 · " + adapters) + "\n" + msg["path"];
+                                var list = Pref<ListBox>("SpeechModels");
+                                list.Items.Clear();
+                                foreach (Map row in (IEnumerable)msg["models"]) {
+                                    var item = new ListBoxItem { Tag = row, Padding = new Thickness(5),
+                                        Content = String.Format("{0}   ·   {1:N0} MB   ·   {2}   {3}", row["spec"],
+                                            Convert.ToDouble(row["size"]) / 1e6, (bool)row["installed"] ? "已安装" :
+                                            (bool)row["partial"] ? "不完整" : "未安装", row["languages"]) };
+                                    list.Items.Add(item);
+                                    if ((string)row["spec"] == (spec.Length == 0 ? localModel : spec)) list.SelectedItem = item;
+                                }
+                                if (list.SelectedIndex < 0) list.SelectedIndex = 0;
+                                break;
+                        }
+                    });
+                    if (code == 0 && action == "remove" && spec == localModel) UseModel("");
+                    status.Text = code != 0 ? "已取消或中断，可刷新查看" : action == "catalog" ? "选择模型以管理" :
+                        action == "remove" ? "已移除" : "SHA-256 校验通过";
+                }
+            } catch (Exception ex) { status.Text = ex.Message; }
+            finally {
+                modelJob = null;
+                ButtonFor("CancelJob").IsEnabled = false;
+                ModelButtons();
+                if (storageClosePending) { storageClosePending = false; settings.Close(); }
+            }
+        }
+    }
+}

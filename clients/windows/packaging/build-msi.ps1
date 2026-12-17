@@ -189,7 +189,7 @@ foreach ($Scripts in @((Join-Path $SitePackages "bin"), (Join-Path $PyDir "Scrip
 Get-ChildItem -LiteralPath $PyDir -Recurse -Directory -Filter "__pycache__" | Remove-Item -Recurse -Force
 & $Python -I -B -m compileall -f -q -j 0 --invalidation-mode unchecked-hash -s $PyDir -p "brain\python" (Join-Path $PyDir "Lib")
 if ($LASTEXITCODE -ne 0) { throw "compileall failed" }
-& $Python -I -B -c "import freefall, sys; print('brain', freefall.__name__, sys.version)"
+& $Python -I -B -c "import freefall, sys, numpy, onnx_asr, onnxruntime; print('brain', freefall.__name__, sys.version)"
 if ($LASTEXITCODE -ne 0) { throw "the bundled brain does not import" }
 Copy-Item -LiteralPath (Join-Path $Here "freefall-brain.cmd") -Destination $Stage
 Copy-Item -LiteralPath (Join-Path $Root "LICENSE") -Destination (Join-Path $Stage "LICENSE.txt")

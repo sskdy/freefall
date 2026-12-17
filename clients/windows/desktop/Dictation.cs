@@ -13,7 +13,7 @@ namespace Freefall
         SpeechRecognitionEngine engine;
         public string Recognizer;
         public object Microphone;
-        public bool Whisper;
+        public string InputEngine;
         public string Model, Url, Language;
         Worker capture;
         AudioPipe audio;
@@ -52,7 +52,7 @@ namespace Freefall
         {
             try {
                 var child = capture = new Worker();
-                await child.Submit(new { voice = "listen", microphone = Microphone, engine = Whisper ? "whisper" : "windows",
+                await child.Submit(new { voice = "listen", microphone = Microphone, engine = InputEngine,
                                          model = Model, url = Url, language = Language });
                 if (ticket != generation) return;
                 if (stopping) child.Send(new { finish = true });
@@ -94,7 +94,7 @@ namespace Freefall
             starting = true;
             try
             {
-                if (Whisper) {
+                if (InputEngine != "windows") {
                     if (!stillHeld()) { Dispose(); done("已松开快捷键，请按住说话", false); return; }
                     if (!continuous) limit.Start();
                     await Capture(ticket, request, append, done, continuous);

@@ -84,6 +84,10 @@ voice = ["sounddevice==0.5.6"]
 # decoding of each model family. 1.23.2 is the last ONNX Runtime with Intel
 # Mac wheels; it has wheels for Python up to 3.13.
 local-stt = [
+  "pyreadline3==3.5.6; sys_platform == 'win32' and python_version < '3.14'",
+  "onnx-asr==0.13.0; python_version == '3.11' and sys_platform == 'win32'",
+  "onnxruntime==1.23.2; python_version == '3.11' and sys_platform == 'win32'",
+  "numpy==2.4.6; python_version == '3.11' and sys_platform == 'win32'",
   "onnx-asr==0.13.0; python_version >= '3.12' and python_version < '3.14'",
   "onnxruntime==1.23.2; python_version >= '3.12' and python_version < '3.14'",
   "numpy==2.5.5; python_version >= '3.12' and python_version < '3.14'",

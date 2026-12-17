@@ -6,6 +6,7 @@ import hashlib
 import os
 import re
 import subprocess
+import sys
 import tomllib
 from pathlib import Path
 
@@ -103,9 +104,10 @@ def test_speech_model_command(files, monkeypatch, capsys):
     assert out.startswith("needs-runtime\n") and f"{SPEC} missing\n" in out
     monkeypatch.setattr(local_speech, "python_supported", lambda: False)
     assert main(["speech-model", "status"]) == 0 and capsys.readouterr().out == "unavailable\n"
+    minimum = "3.11" if sys.platform == "win32" else "3.12"
     assert (
         main(["speech-model", "install", SPEC]) == 1
-        and "error On-device speech needs Python 3.12" in capsys.readouterr().out
+        and f"error On-device speech needs Python {minimum}" in capsys.readouterr().out
     )
 
 
@@ -132,7 +134,19 @@ def test_without_the_extra_install_says_so_and_installs_nothing(files, no_extra,
     monkeypatch.setattr(local_speech, "install", lambda *a: pytest.fail("downloaded a model that cannot run"))
     assert main(["speech-model", "install", SPEC]) == 1
     out = capsys.readouterr().out
-    assert out.startswith("error On-device speech is not part of this brain") and "make app" in out
+    install_hint = "Windows local-stt" if sys.platform == "win32" else "make app"
+    assert out.startswith("error On-device speech is not part of this brain") and install_hint in out
+
+
+@pytest.mark.parametrize("platform,minor,allowed", [
+    ("win32", 10, False), ("win32", 11, True), ("darwin", 11, False),
+    ("darwin", 12, True), ("win32", 13, True), ("win32", 14, False),
+])
+def test_supported_interpreters(monkeypatch, platform, minor, allowed):
+    from types import SimpleNamespace
+
+    monkeypatch.setattr(local_speech, "sys", SimpleNamespace(platform=platform, version_info=(3, minor)))
+    assert local_speech.python_supported() is allowed
 
 
 def test_nothing_installs_python_packages_at_runtime():

@@ -30,12 +30,21 @@ namespace Freefall
         int Speed { get { return (int)Get<Slider>("Rate").Value; } }
         bool CloudVoice { get { return Box("OutputEngine").SelectedIndex == 1; } }
 
+        string localModel = "";
+        void SetLocalModel(string name)
+        {
+            localModel = name;
+            Get<TextBlock>("LocalStatus").Text = String.IsNullOrEmpty(name) ?
+                "请在设置 → 本地模型中启用" : "已选择 " + name + " · CPU";
+        }
+
         void ConfigureInput()
         {
             speech.Microphone = Choice("Microphone");
             speech.Recognizer = (string)Choice("Recognizer");
-            speech.Whisper = Box("SpeechEngine").SelectedIndex == 1;
-            speech.Model = Field("WhisperModel");
+            speech.InputEngine = Box("SpeechEngine").SelectedIndex == 2 ? "local" :
+                Box("SpeechEngine").SelectedIndex == 1 ? "whisper" : "windows";
+            speech.Model = speech.InputEngine == "local" ? localModel : Field("WhisperModel");
             speech.Language = Field("WhisperLanguage");
             speech.Url = Field("WhisperUrl");
         }
@@ -52,9 +61,14 @@ namespace Freefall
             Box("CloudVoice").ItemsSource = new[] { "alloy", "ash", "coral", "echo", "fable", "nova", "onyx", "sage", "shimmer" };
             Box("CloudVoice").SelectedIndex = 0;
             Box("SpeechEngine").SelectionChanged += delegate {
-                bool whisper = Box("SpeechEngine").SelectedIndex == 1;
-                Visible("Recognizer", !whisper);
-                Visible("WhisperOptions", whisper);
+                int index = Box("SpeechEngine").SelectedIndex;
+                Visible("Recognizer", index == 0);
+                Visible("LocalStatus", index == 2);
+                Visible("WhisperOptions", index != 0);
+                Get<TextBlock>("SpeechHelp").Text = index == 2 ? "语言代码（auto、zh、en 等）" :
+                    "本机服务地址、模型和语言代码（auto、zh、en 等）";
+                Visible("WhisperUrl", index == 1);
+                Visible("WhisperModel", index == 1);
             };
             Box("OutputEngine").SelectionChanged += delegate {
                 Silence();
@@ -74,6 +88,7 @@ namespace Freefall
                 try {
                     using (var key = Registry.CurrentUser.CreateSubKey(VoicePath)) {
                         key.SetValue("Rate", Speed);
+                        key.SetValue("LocalModel", localModel);
                         key.SetValue("SpeechEngine", Box("SpeechEngine").SelectedIndex);
                         key.SetValue("Recognizer", Choice("Recognizer") ?? "");
                         key.SetValue("SystemVoice", Choice("SystemVoice") ?? "");
@@ -84,7 +99,8 @@ namespace Freefall
                         key.SetValue("WhisperModel", Field("WhisperModel"));
                         key.SetValue("WhisperLanguage", Field("WhisperLanguage"));
                     }
-                    Status("已保存本机偏好。服务地址和云朗读开关仅本次有效。");
+                    if (settings != null) Notice("已保存本机偏好。服务地址和云朗读仅本次有效。");
+                    else Status("已保存本机偏好。服务地址和云朗读开关仅本次有效。");
                 } catch (Exception e) { Status("保存语音偏好失败 · " + e.Message); }
             };
             if (smoke) return;
@@ -92,7 +108,9 @@ namespace Freefall
                 using (var key = Registry.CurrentUser.OpenSubKey(VoicePath)) {
                     if (key == null) return;
                     Get<Slider>("Rate").Value = (int)key.GetValue("Rate", 0);
-                    Box("SpeechEngine").SelectedIndex = (int)key.GetValue("SpeechEngine", 0) == 1 ? 1 : 0;
+                    SetLocalModel((string)key.GetValue("LocalModel", ""));
+                    int engine = (int)key.GetValue("SpeechEngine", 0);
+                    Box("SpeechEngine").SelectedIndex = engine >= 0 && engine < Box("SpeechEngine").Items.Count ? engine : 0;
                     string voice = (string)key.GetValue("CloudVoice", "");
                     if (Box("CloudVoice").Items.Contains(voice)) Box("CloudVoice").SelectedItem = voice;
                     foreach (string field in new[] { "WhisperModel", "WhisperLanguage" })

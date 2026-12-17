@@ -213,6 +213,10 @@ def prepare(data):
     args.instant = None
     args.window = window
     args.partners = partners
+    args.motion_tolerance = data.get("motion_tolerance", 0)
+    # Cap the dead zone at half a typical 24 px control. Clicks and keys always interrupt.
+    if type(args.motion_tolerance) is not int or not 0 <= args.motion_tolerance <= 12:
+        raise ValueError("接管容差应为 0 到 12 像素")
     args.overview, args.native_voice = overview, native_voice
     args.background = background
     args.realtime = realtime
@@ -720,6 +724,18 @@ async def session(ui, fd):
     first = await anext(source, None)
     if first is None:
         return 1
+    if isinstance(first, dict) and "ping" in first:
+        from .cli import _ping
+
+        spec = first["ping"]
+        cfg = load_config(overrides={"provider": spec})
+        try:
+            async with asyncio.timeout(20):
+                ok, detail = await _ping(spec, cfg)
+        except TimeoutError:
+            ok, detail = False, "连接超时"
+        ui.send(dict(type="ping", ok=ok, text=redact(detail)))
+        return 0
     if isinstance(first, dict) and "voice" in first:
         from .desktop_voice import voice_session
 

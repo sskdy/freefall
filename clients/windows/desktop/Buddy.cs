@@ -24,7 +24,20 @@ namespace Freefall
         readonly IntPtr handle;
         readonly System.Windows.Shapes.Path drop;
         readonly Brush working;
-        readonly bool excluded;
+        bool excluded;
+        public bool Enabled = true;
+        public double Speed = 1;
+        public static bool Privacy(Window window, bool exclude)
+        {
+            return SetWindowDisplayAffinity(new WindowInteropHelper(window).Handle, exclude ? ExcludeFromCapture : 0);
+        }
+        public void Configure(DesktopOptions prefs)
+        {
+            Hide();
+            Enabled = prefs.Buddy;
+            Speed = prefs.Speed;
+            excluded = Privacy(window, prefs.Exclude);
+        }
         Point position, start, goal;
         double duration;
         const double Tip = 9; // canvas margin plus the drop's hotspot
@@ -61,7 +74,7 @@ namespace Freefall
         public void Show(Point at, string label)
         {
             // If Windows cannot exclude the overlay, keep the planner's view clean.
-            if (!excluded) return;
+            if (!Enabled || !excluded) return;
             position = at;
             window.Show();
             Move();
@@ -84,7 +97,7 @@ namespace Freefall
             if (!window.IsVisible || position == target || (flight.IsRunning && goal == target)) return;
             start = position;
             goal = target;
-            duration = SystemParameters.ClientAreaAnimation ? Math.Min(.55, .16 + (goal - start).Length / 4200) : 0;
+            duration = SystemParameters.ClientAreaAnimation ? Math.Min(.55, .16 + (goal - start).Length / 4200) / Speed : 0;
             CompositionTarget.Rendering -= Tick;
             CompositionTarget.Rendering += Tick;
             flight.Restart();

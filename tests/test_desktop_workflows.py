@@ -98,7 +98,7 @@ def test_local_voice_rejects_remote_endpoint():
         recognizer(dict(engine="whisper", url="https://example.com/v1", language="zh", model="tiny"))
 
 
-@pytest.mark.parametrize("engine", ["windows", "whisper"])
+@pytest.mark.parametrize("engine", ["windows", "whisper", "local"])
 def test_private_voice_capture(monkeypatch, engine):
     from freefall import desktop_voice as voice
     seen = []
@@ -120,11 +120,18 @@ def test_private_voice_capture(monkeypatch, engine):
         assert rate == 24000 and pcm
         return "测试"
 
+    loaded = []
+
+    async def warm():
+        loaded.append(True)
+
     monkeypatch.setattr(voice, "microphone", mic)
-    monkeypatch.setattr(voice, "recognizer", lambda data: SimpleNamespace(transcribe=transcribe, timeout_s=1))
+    stt = SimpleNamespace(transcribe=transcribe, timeout_s=1, warm=warm)
+    monkeypatch.setattr(voice, "recognizer", lambda data: stt)
     args = dict(voice="listen", engine=engine, microphone=device)
     assert asyncio.run(voice.voice_session(SimpleNamespace(send=seen.append), args, commands())) == 0
     assert seen[-1]["type"] == "finished"
+    assert len(loaded) == int(engine == "local")
     if engine == "windows":
         assert len([e for e in seen if e["type"] == "pcm"]) == 6
     else:

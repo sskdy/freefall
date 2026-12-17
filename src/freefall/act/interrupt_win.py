@@ -129,13 +129,19 @@ def run_hook(monitor) -> None:
                 pass
         return user32.CallNextHookEx(None, n_code, wparam, lparam)
 
+    point = wintypes.POINT()
+    if user32.GetCursorPos(ctypes.byref(point)):
+        monitor.motion.accept(point.x, point.y, True)
+
     def mouse_proc(n_code, wparam, lparam):
         if n_code >= 0:
             try:
-                parsed = mouse_event(int(wparam), MSLLHOOKSTRUCT.from_address(int(lparam)))
+                info = MSLLHOOKSTRUCT.from_address(int(lparam))
+                parsed = mouse_event(int(wparam), info)
                 if parsed:
                     kind, tagged = parsed
-                    monitor.handle(kind, None, tagged)
+                    if kind != "mouse_move" or monitor.motion.accept(info.pt.x, info.pt.y, tagged):
+                        monitor.handle(kind, None, tagged)
             except Exception:
                 pass
         return user32.CallNextHookEx(None, n_code, wparam, lparam)

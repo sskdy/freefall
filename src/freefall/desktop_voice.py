@@ -19,6 +19,14 @@ CHUNK_BYTES = 48 * 1024
 
 def recognizer(data):
     language = normalize_language(data.get("language"))
+    if data.get("engine") == "local":
+        from .audio.local_speech import LocalTranscription, problem
+        from .desktop_speech import model_name
+
+        spec = model_name(data)
+        if why := problem(spec):
+            raise ValueError(f"{why} · 可在设置切回 Windows 听写")
+        return LocalTranscription(spec, language)
     return LocalWhisper(data.get("model", ""), data.get("url") or DEFAULT_BASE_URLS["whisper-local"], language)
 
 
@@ -51,9 +59,9 @@ async def synthesize(data, *, transport=None):
 
 async def listen(ui, data, stop):
     engine = data["engine"]
-    if engine not in {"windows", "whisper"}:
+    if engine not in {"windows", "whisper", "local"}:
         raise ValueError("未知听写引擎")
-    stt = recognizer(data) if engine == "whisper" else None
+    stt = recognizer(data) if engine != "windows" else None
     vad = EnergyVAD(rate=RATE)
     pending = asyncio.Queue(maxsize=2)  # At most two bounded utterances behind recognition.
 
@@ -74,6 +82,10 @@ async def listen(ui, data, stop):
                     ui.send(dict(type="pcm", pcm=base64.b64encode(pcm).decode("ascii")))
 
     async def recognize():
+        if engine == "local":
+            # Capture while the model loads so a cold start never clips the first words.
+            async with asyncio.timeout(stt.timeout_s):
+                await stt.warm()
         while pcm := await pending.get():
             words = await stt.transcribe(pcm, RATE)
             ui.send(dict(type="words", text=words))
@@ -111,6 +123,10 @@ async def voice_session(ui, data, source):
         return 0
     stop = asyncio.create_task(anext(source, None))
     try:
+        if op in {"catalog", "install", "remove", "verify"}:
+            from .desktop_speech import manage
+
+            return await manage(ui, data, stop)
         if op == "listen":
             return await listen(ui, data, stop)
         if op != "speak":

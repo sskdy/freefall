@@ -4,6 +4,10 @@
         Background="Transparent" FontFamily="Segoe UI, Microsoft YaHei UI" FontSize="14"
         Foreground="#15171C" Topmost="True">
   <Window.Resources>
+    <SolidColorBrush xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml" x:Key="Muted" Color="#5A606C"/>
+    <SolidColorBrush xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml" x:Key="Text" Color="#15171C"/>
+    <Style TargetType="CheckBox"><Setter Property="Foreground" Value="{DynamicResource Text}"/></Style>
+    <Style TargetType="Expander"><Setter Property="Foreground" Value="{DynamicResource Text}"/></Style>
     <Style TargetType="Button">
       <Setter Property="Background" Value="#F2F3F5"/>
       <Setter Property="Foreground" Value="#242633"/>
@@ -25,19 +29,34 @@
       </Setter>
     </Style>
   </Window.Resources>
-  <Border Margin="14" Padding="22,16,22,20" Background="White" CornerRadius="22" BorderThickness="1" BorderBrush="#DFE1E6">
+  <Border Name="Card" Margin="14" Padding="22,16,22,20" Background="White" CornerRadius="22" BorderThickness="1" BorderBrush="#DFE1E6">
     <Border.Effect><DropShadowEffect BlurRadius="22" ShadowDepth="4" Opacity="0.18"/></Border.Effect>
     <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
     <StackPanel>
       <DockPanel Name="Header" Background="Transparent">
-        <Button DockPanel.Dock="Right" Name="Quit" Background="Transparent" Padding="9,5" Content="✕" ToolTip="退出"/>
-        <Button DockPanel.Dock="Right" Name="Hide" Background="Transparent" Padding="10,5" Content="—" ToolTip="收起到托盘"/>
-        <Button DockPanel.Dock="Right" Name="Library" Background="Transparent" Padding="8,5" Content="记忆与历史"/>
+        <Button DockPanel.Dock="Right" Name="Quit" Foreground="{DynamicResource Text}" Background="Transparent" Padding="9,5" Content="✕" ToolTip="退出"/>
+        <Button DockPanel.Dock="Right" Name="Hide" Foreground="{DynamicResource Text}" Background="Transparent" Padding="10,5" Content="—" ToolTip="收起到托盘"/>
+        <Button DockPanel.Dock="Right" Name="Settings" Foreground="{DynamicResource Text}" Content="设置" Background="Transparent" Padding="6,5"/>
+        <Button DockPanel.Dock="Right" Name="Library" Foreground="{DynamicResource Text}" Background="Transparent" Padding="8,5" Content="记忆与历史"/>
         <Path Fill="#FF6233" Data="M3,3 L18.43,7.34 A9,9 0 1 1 7.34,18.43 Z" VerticalAlignment="Center"/>
         <TextBlock Text="Freefall" FontWeight="SemiBold" FontSize="21" Margin="9,0,0,0" VerticalAlignment="Center"/>
-        <TextBlock Name="Shortcut" Text="Ctrl + Alt + Space" FontSize="12" Foreground="#737984" VerticalAlignment="Center" Margin="12,4,0,0"/>
+        <TextBlock Name="Shortcut" TextTrimming="CharacterEllipsis" Text="Ctrl + Alt + Space" FontSize="12" Foreground="{DynamicResource Muted}" VerticalAlignment="Center" Margin="12,4,0,0"/>
       </DockPanel>
       <StackPanel Name="Editor">
+        <StackPanel Name="Original" Visibility="Collapsed" Margin="0,10,0,0">
+          <TextBlock Name="Origin" TextTrimming="CharacterEllipsis" FontSize="12"/>
+          <WrapPanel Margin="0,5">
+            <ComboBox Name="SelectionAction" SelectedIndex="0" Padding="6">
+              <ComboBoxItem Content="润色选区" Tag="请润色以下文字，保留原意，只返回正文。"/>
+              <ComboBoxItem Content="翻译选区" Tag="请翻译以下文字，只返回译文。"/>
+              <ComboBoxItem Content="总结选区" Tag="请总结以下文字的要点。"/>
+            </ComboBox>
+            <Button Name="DraftSelection" Content="填入草稿" Padding="8,6" Margin="6,0"/>
+            <Button Name="InsertInput" Content="写回输入" Padding="8,6"/>
+            <Button Name="InsertReply" Content="写回答案" Padding="8,6" Margin="6,0"/>
+            <Button Name="ForgetOrigin" Content="×" Padding="6,4" ToolTip="忘记原选区"/>
+          </WrapPanel>
+        </StackPanel>
         <Border Name="ReplyCard" Visibility="Collapsed" Background="#F4F5F8" Padding="12" CornerRadius="12" Margin="0,14,0,0">
           <StackPanel>
             <TextBlock Text="最近回答" FontWeight="SemiBold"/>
@@ -52,7 +71,7 @@
         </Border>
         <Border Name="Compose" Background="#F4F5F8" CornerRadius="13" Padding="14,12" Margin="0,18,0,12">
           <Grid>
-            <TextBlock Name="Hint" Text="想让我在屏幕上做什么？" Foreground="#737984" FontSize="16" IsHitTestVisible="False"/>
+            <TextBlock Name="Hint" Text="想让我在屏幕上做什么？" Foreground="{DynamicResource Muted}" FontSize="16" IsHitTestVisible="False"/>
             <TextBox Name="Task" Background="Transparent" BorderThickness="0" FontSize="16" TextWrapping="Wrap" MinLines="2" MaxLines="4" MaxLength="4096" VerticalScrollBarVisibility="Auto" AutomationProperties.Name="任务"/>
           </Grid>
         </Border>
@@ -62,7 +81,7 @@
           <TextBlock Text="Live 实时模型" FontWeight="SemiBold"/>
           <TextBox Name="LiveModel" Margin="0,8,0,4" Padding="8,6" MaxLength="160"
                    AutomationProperties.Name="实时模型"/>
-          <TextBlock FontSize="12" Foreground="#5A606C" TextWrapping="Wrap"
+          <TextBlock FontSize="12" Foreground="{DynamicResource Muted}" TextWrapping="Wrap"
                      Text="指导模式下留空可使用本地听写。单窗口操作需要实时模型。密钥从 .env 加载。"/>
         </StackPanel>
         <DockPanel>
@@ -96,17 +115,19 @@
             <ComboBox Name="SpeechEngine" Padding="6" SelectedIndex="0">
               <ComboBoxItem Content="Windows 本地听写"/>
               <ComboBoxItem Content="本机 Whisper 服务"/>
+              <ComboBoxItem Content="离线模型 · 内置 ONNX"/>
             </ComboBox>
+            <TextBlock Name="LocalStatus" Text="请在设置 → 本地模型中启用" Visibility="Collapsed" Margin="0,8"/>
             <ComboBox Name="Recognizer" Padding="6" Margin="0,5,0,0" AutomationProperties.Name="Windows 识别语言"/>
             <StackPanel Name="WhisperOptions" Visibility="Collapsed">
-              <TextBlock Text="本机服务地址、模型和语言代码（auto、zh、en 等）" FontSize="12" Margin="0,6,0,3"/>
+              <TextBlock Name="SpeechHelp" Text="本机服务地址、模型和语言代码（auto、zh、en 等）" FontSize="12" Margin="0,6,0,3"/>
               <TextBox Name="WhisperUrl" Padding="5" Text="http://127.0.0.1:8178/v1" MaxLength="256" AutomationProperties.Name="本机服务地址"/>
               <DockPanel Margin="0,5,0,0">
                 <TextBox Name="WhisperLanguage" DockPanel.Dock="Right" Width="90" Text="auto" MaxLength="16" Padding="5" AutomationProperties.Name="语言代码"/>
                 <TextBox Name="WhisperModel" Padding="5" Margin="0,0,6,0" MaxLength="128" AutomationProperties.Name="本地模型" ToolTip="留空使用默认模型"/>
               </DockPanel>
             </StackPanel>
-            <TextBlock Text="实时模型直接接收原声，仅使用上方麦克风设置。" FontSize="12" Foreground="#5A606C" Margin="0,5,0,8"/>
+            <TextBlock Text="实时模型直接接收原声，仅使用上方麦克风设置。" FontSize="12" Foreground="{DynamicResource Muted}" Margin="0,5,0,8"/>
             <TextBlock Text="朗读引擎和音色" Margin="0,0,0,4"/>
             <ComboBox Name="OutputEngine" SelectedIndex="0" Padding="6">
               <ComboBoxItem Content="Windows 系统朗读"/>
@@ -132,7 +153,7 @@
         </Expander>
         <ProgressBar Name="Volume" Minimum="0" Maximum="100" Height="4" Margin="0,10,0,0"
                      Foreground="#FF6233" Background="#EDF0F5" BorderThickness="0" Visibility="Collapsed"/>
-        <TextBlock Name="Interim" Visibility="Collapsed" Foreground="#5A606C" FontSize="14"
+        <TextBlock Name="Interim" Visibility="Collapsed" Foreground="{DynamicResource Muted}" FontSize="14"
                    Margin="0,6,0,0" TextWrapping="Wrap" MaxHeight="48" TextTrimming="CharacterEllipsis"/>
         <DockPanel Name="Picker" Margin="0,10,0,0" Visibility="Collapsed">
           <Button Name="Reload" DockPanel.Dock="Right" Content="刷新" Padding="10,6" Margin="8,0,0,0"/>
@@ -148,7 +169,7 @@
                    AutomationProperties.Name="其他协作窗口" ScrollViewer.HorizontalScrollBarVisibility="Disabled"/>
           <CheckBox Name="Overview" Content="联合画面 · 持续共享所有已选窗口的画面" Margin="0,5,0,5"
                     ToolTip="当前窗口保持原坐标，其余窗口为只读缩略图。任务授权允许按已确认计划切换窗口。"/>
-          <TextBlock Name="ScopeList" FontSize="12" TextWrapping="Wrap" Foreground="#5A606C"/>
+          <TextBlock Name="ScopeList" FontSize="12" TextWrapping="Wrap" Foreground="{DynamicResource Muted}"/>
         </StackPanel>
         <ComboBox Name="Recent" Visibility="Collapsed" MaxDropDownHeight="140" Padding="6" Margin="0,0,0,12"
                   AutomationProperties.Name="最近的任务" ToolTip="仅保留本次打开期间最近的指令，选择后可编辑"/>
@@ -165,7 +186,7 @@
         <Expander Header="模型和密钥" Margin="0,16,0,0" FontSize="13">
           <StackPanel Margin="0,8,0,2">
             <ComboBox Name="Provider" IsEditable="True" IsTextSearchEnabled="False" MaxDropDownHeight="180" Padding="7" AutomationProperties.Name="vendor:model"/>
-            <TextBlock Margin="0,10,0,5" Foreground="#5A606C" Text="API Key · 默认仅本次使用，留空可读取环境变量"/>
+            <TextBlock Margin="0,10,0,5" Foreground="{DynamicResource Muted}" Text="API Key · 默认仅本次使用，留空可读取环境变量"/>
             <PasswordBox Name="Secret" Padding="7" MaxLength="4096" AutomationProperties.Name="API Key"/>
             <DockPanel Margin="0,8,0,0" Name="Vault">
               <Button Name="Forget" DockPanel.Dock="Right" Content="删除" Padding="10,6" Margin="6,0,0,0"/>
@@ -209,8 +230,8 @@
         <CheckBox Name="Vision" Content="视觉辅助 · 允许向规划模型发送截图用于定位、核验和委派"
                   Visibility="Collapsed" Margin="0,10,0,0" FontSize="12"
                   ToolTip="仅适用于支持图片输入的规划模型。关闭时，Live 仍会收到共享画面。"/>
-        <TextBlock Name="Policy" Foreground="#535C71" FontSize="12" TextWrapping="Wrap" Margin="0,6,0,0"/>
-        <TextBlock Name="Disclosure" FontSize="12" Foreground="#5A606C" TextWrapping="Wrap" Margin="0,10,0,0"/>
+        <TextBlock Name="Policy" Foreground="{DynamicResource Muted}" FontSize="12" TextWrapping="Wrap" Margin="0,6,0,0"/>
+        <TextBlock Name="Disclosure" FontSize="12" Foreground="{DynamicResource Muted}" TextWrapping="Wrap" Margin="0,10,0,0"/>
       </StackPanel>
       <TextBlock Name="OnAir" Foreground="#B82644" FontWeight="SemiBold" Margin="0,12,0,0"
                  Text="● Live · 麦克风和屏幕共享中" Visibility="Collapsed"/>
@@ -233,10 +254,10 @@
           <Button Name="Allow" Content="仅允许这一次" Background="#15171C" Foreground="White"/>
         </UniformGrid>
       </StackPanel>
-      <Border CornerRadius="12" Background="#FFF3ED" Padding="13,11" Margin="0,15,0,0">
+      <Border Name="Feedback" CornerRadius="12" Background="#FFF3ED" Padding="13,11" Margin="0,15,0,0">
         <StackPanel>
           <TextBlock Name="Status" FontWeight="SemiBold" TextWrapping="Wrap" MaxHeight="60" Text="正在加载…"/>
-          <TextBox Name="Details" IsReadOnly="True" Foreground="#5A606C" Background="Transparent" BorderThickness="0" FontSize="14" TextWrapping="Wrap" MaxHeight="190" VerticalScrollBarVisibility="Auto" Visibility="Collapsed"/>
+          <TextBox Name="Details" IsReadOnly="True" Foreground="{DynamicResource Muted}" Background="Transparent" BorderThickness="0" FontSize="14" TextWrapping="Wrap" MaxHeight="190" VerticalScrollBarVisibility="Auto" Visibility="Collapsed"/>
         </StackPanel>
       </Border>
       <Button Name="ClearInk" Content="清除屏幕标注" Margin="0,10,0,0" Visibility="Collapsed"/>

@@ -34,16 +34,19 @@ THREADS = 4  # more is slower for Parakeet on the machines measured
 CHUNK = 1 << 20
 
 
-UNSUPPORTED = (
-    "On-device speech needs Python 3.12 or 3.13; Freefall runs on "
-    f"{sys.version_info[0]}.{sys.version_info[1]} here. Install Python 3.13, delete the .venv folder in the Freefall folder, then run: make app"
-)
-
-
-NO_RUNTIME = (
-    "On-device speech is not part of this brain (the local-stt extra). Freefall.dmg includes it; "
-    "for a source install with Python 3.12 or 3.13, run in the Freefall folder: make app"
-)
+if sys.platform == "win32":
+    UNSUPPORTED = "On-device speech needs Python 3.11 through 3.13 on Windows."
+    RUNTIME_HINT = "Install the Windows local-stt extra, or use the MSI with the built-in runtime."
+else:
+    UNSUPPORTED = (
+        "On-device speech needs Python 3.12 or 3.13; Freefall runs on "
+        f"{sys.version_info[0]}.{sys.version_info[1]} here. Install Python 3.13, delete the .venv folder in the Freefall folder, then run: make app"
+    )
+    RUNTIME_HINT = (
+        "Freefall.dmg includes it; for a source install with Python 3.12 or 3.13, "
+        "run in the Freefall folder: make app"
+    )
+NO_RUNTIME = "On-device speech is not part of this brain (the local-stt extra). " + RUNTIME_HINT
 
 
 class LocalSpeechError(RuntimeError):
@@ -187,7 +190,8 @@ def other_copies() -> list[Path]:
 
 def python_supported() -> bool:
     """The versions the extra's pins have wheels for (pyproject.toml)."""
-    return (3, 12) <= sys.version_info[:2] < (3, 14)
+    minimum = (3, 11) if sys.platform == "win32" else (3, 12)
+    return minimum <= sys.version_info[:2] < (3, 14)
 
 
 def runtime_available() -> bool:
@@ -372,6 +376,8 @@ def preload(spec: str) -> None:
 
 
 class LocalTranscription:
+    timeout_s = 30  # Bound the final queued utterances on a slow CPU.
+
     def __init__(self, spec: str, language_hint: str = ""):
         self.name = spec
         self.language_hint = language_hint

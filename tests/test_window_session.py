@@ -137,7 +137,7 @@ def test_window_frame_is_private_even_when_covered():
 
 
 @contextmanager
-def fixture_windows(*, modal=False):
+def fixture_windows(*, modal=False, focus=False):
     import win32con as c
     import win32gui as gui
 
@@ -159,7 +159,7 @@ def fixture_windows(*, modal=False):
                 gui.ShowWindow(h, c.SW_SHOWNOACTIVATE)
             target, cover = windows
             edit = gui.CreateWindowEx(0, "EDIT", "", c.WS_CHILD | c.WS_VISIBLE, 10, 50, 220, 40, target, 0, 0, None)
-            gui.CreateWindowEx(
+            password = gui.CreateWindowEx(
                 0, "EDIT", "do-not-share", c.WS_CHILD | c.WS_VISIBLE | c.ES_PASSWORD, 10, 5, 180, 28, target, 0, 0, None
             )
             style = c.WS_CHILD | c.WS_VISIBLE | c.BS_AUTOCHECKBOX
@@ -170,6 +170,8 @@ def fixture_windows(*, modal=False):
                                            10, 10, 130, 80, target, 0, 0, None)
                 gui.CreateWindowEx(0, "BUTTON", "Confirm", style, 5, 10, 100, 30, popup, 0, 0, None)
                 windows.append(popup)
+            if focus:
+                gui.SetFocus(password if focus == "password" else edit)
             ready.put((identity(target), cover, edit, button, *windows[2:]))
             while not stop.wait(0.005):
                 gui.PumpWaitingMessages()
@@ -937,3 +939,48 @@ def test_live_pcm_output_device_drains_silence():
         player.write(bytes(RATE * 2 * BLOCK_MS // 1000))
         player.flush()
         assert not player.pending
+
+
+@desktop_only
+@pytest.mark.parametrize("change", ["range", "value", "unchanged"])
+def test_summon_remembers_only_the_focused_selection(change):
+    import win32con as c
+    import win32gui as gui
+
+    with fixture_windows(focus=True) as (target, _, edit, _), native_controls(target) as send:
+        gui.SetWindowText(edit, "prefix old tail")
+        gui.SendMessage(edit, c.EM_SETSEL, 7, 10)
+        assert send("remember") == {"length": 3}
+        assert send("selection") == {"text": "old"}
+        if change == "range":
+            gui.SendMessage(edit, c.EM_SETSEL, 0, 1)
+        elif change == "value":
+            gui.SetWindowText(edit, "changed")
+            gui.SendMessage(edit, c.EM_SETSEL, 7, 10)
+        result = send("insert", text="新🙂")
+        assert bool(result.get("verified")) == (change == "unchanged")
+        assert gui.GetWindowText(edit) == {"range": "prefix old tail", "value": "changed",
+                                          "unchanged": "prefix 新🙂 tail"}[change]
+        assert not send("insert", text="again").get("verified")
+
+
+@desktop_only
+def test_summon_never_remembers_password_or_accepts_background_denial():
+    with fixture_windows(focus="password") as (target, _, _, _), native_controls(target) as send:
+        assert send("remember", background=False).get("failed")
+        assert send("remember").get("error")
+        assert send("selection").get("error")
+        assert send("insert", text="test").get("error")
+
+
+@desktop_only
+def test_summon_inserts_at_caret_without_erasing_neighbors():
+    import win32con as c
+    import win32gui as gui
+
+    with fixture_windows(focus=True) as (target, _, edit, _), native_controls(target) as send:
+        gui.SetWindowText(edit, "左右")
+        gui.SendMessage(edit, c.EM_SETSEL, 1, 1)
+        assert send("remember") == {"length": 0}
+        assert send("insert", text="中").get("verified")
+        assert gui.GetWindowText(edit) == "左中右"

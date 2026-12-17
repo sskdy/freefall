@@ -36,14 +36,14 @@ namespace Freefall
             child.Start();
             pipe = new StreamWriter(child.StandardInput.BaseStream, new UTF8Encoding(false)) { AutoFlush = true };
             tick.Tick += Poll;
-            tick.Start();
+            if (ink != null) tick.Start();
         }
 
         async Task<Map> Exchange(Map msg)
         {
             msg["window"] = window;
             msg["background"] = background;
-            msg["keep"] = ink.Anchors;
+            msg["keep"] = ink == null ? new string[0] : ink.Anchors;
             await pipe.WriteLineAsync(json.Serialize(msg));
             var response = json.Deserialize<Map>(await child.StandardOutput.ReadLineAsync());
             if (response == null || response.ContainsKey("failed")) throw new IOException();
@@ -57,7 +57,7 @@ namespace Freefall
                 if (disposed) throw new ObjectDisposedException("UIA");
                 var reply = Exchange(msg);
                 if (await Task.WhenAny(reply, Task.Delay(TimeSpan.FromSeconds(2))) != reply) {
-                    if (!disposed) ink.Clear();
+                    if (!disposed && ink != null) ink.Clear();
                     Dispose();
                     try { await reply; } catch (Exception) { }
                     throw new TimeoutException();

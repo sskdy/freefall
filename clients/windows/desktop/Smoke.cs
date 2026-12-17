@@ -20,6 +20,40 @@ namespace Freefall
                 throw new InvalidOperationException("History search or timing display failed");
         }
 
+        public static void CheckSettings()
+        {
+            var dialog = App.Load("Settings.xaml");
+            if (dialog.FindName("SpeechModels") == null || dialog.FindName("KeyFields") == null)
+                throw new InvalidOperationException("Missing preference controls");
+            var json = new JavaScriptSerializer();
+            var prefs = json.Deserialize<DesktopOptions>(json.Serialize(new DesktopOptions()));
+            prefs.Validate();
+            if (Shortcut.Valid(System.Windows.Input.Key.V, 0) ||
+                Shortcut.Valid(System.Windows.Input.Key.LeftAlt, System.Windows.Input.ModifierKeys.Control))
+                throw new InvalidOperationException("Invalid hotkey accepted");
+            var test = new ShortcutBindings();
+            var live = new System.Collections.Generic.HashSet<int>();
+            Func<int,Shortcut,bool> add = (id,key) => key.Key != System.Windows.Input.Key.F12 && live.Add(id);
+            Action<int> remove = id => live.Remove(id);
+            test.Replace(prefs.Keys, add, remove, null);
+            var snapshot = new System.Collections.Generic.HashSet<int>(live);
+            var draft = new DesktopOptions();
+            draft.Keys[0].Key = System.Windows.Input.Key.F11;
+            draft.Keys[1].Key = System.Windows.Input.Key.F12;
+            bool saved = false, rejected = false;
+            try { test.Replace(draft.Keys, add, remove, () => saved = true); }
+            catch (ArgumentException) { rejected = true; }
+            if (saved || !rejected || live.Count != 3 || !snapshot.SetEquals(live))
+                throw new InvalidOperationException("Shortcut rollback failed");
+            Array.Reverse(prefs.Keys);
+            test.Replace(prefs.Keys, add, remove, () => saved = true);
+            if (!snapshot.SetEquals(live) || !saved || test.Resolve(prefs.Keys, 1) != ShortcutAction.Stop) throw new InvalidOperationException("Shortcut swap failed");
+            prefs.Keys[1] = prefs.Keys[0];
+            try { prefs.Validate(); }
+            catch (ArgumentException) { return; }
+            throw new InvalidOperationException("Duplicate hotkey accepted");
+        }
+
         public static void CheckVoice()
         {
             using (var input = new AudioPipe()) {

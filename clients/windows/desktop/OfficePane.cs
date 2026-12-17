@@ -32,7 +32,7 @@ namespace Freefall
         // host when there is no separate paneClassDC child.
         const string PowerPointDocument = "mdiClass";
         const int MaxCells = 256, MaxSelectionChars = 4096;
-        public string Edit, Label;
+        public string Edit, Label, SelectedText;
         public bool IsSheet { get { return sheet != null; } }
         Func<string, string> replace;
 
@@ -89,6 +89,7 @@ namespace Freefall
             if (range.StoryType != MainStory || end - start > MaxSelectionChars || window.Document.ReadOnly) return;
             string before = range.Text ?? "";
             if (before.Contains("\a")) return; // Never replace a table cell boundary.
+            SelectedText = before;
             Edit = "word";
             Label = "Word 正文选区 " + start + "–" + end;
             replace = delegate(string text) {

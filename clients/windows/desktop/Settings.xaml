@@ -1,0 +1,96 @@
+<Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        Title="Freefall 设置" WindowStartupLocation="CenterOwner" Width="620" Height="596"
+        MinWidth="500" MinHeight="380" FontFamily="Segoe UI, Microsoft YaHei UI" FontSize="14"
+        Background="#F5F6F9" Foreground="#192337" ShowInTaskbar="False">
+  <Window.Resources>
+    <Style TargetType="TabItem"><Setter Property="Padding" Value="12,8"/></Style>
+    <Style TargetType="TextBlock"><Setter Property="TextWrapping" Value="Wrap"/></Style>
+    <Style TargetType="Button"><Setter Property="Padding" Value="12,6"/><Setter Property="Margin" Value="0,5,6,4"/></Style>
+    <Style TargetType="TextBox"><Setter Property="Padding" Value="6"/><Setter Property="Margin" Value="0,4,0,12"/></Style>
+    <Style TargetType="CheckBox"><Setter Property="Margin" Value="0,8"/></Style>
+    <Style TargetType="ComboBox"><Setter Property="Padding" Value="6"/><Setter Property="Margin" Value="0,5,0,12"/></Style>
+  </Window.Resources>
+  <DockPanel Margin="18">
+    <TextBlock DockPanel.Dock="Top" Text="Freefall 设置" FontSize="21" FontWeight="SemiBold" Margin="0,0,0,16"/>
+    <DockPanel DockPanel.Dock="Bottom" Margin="0,12,0,0">
+      <Button DockPanel.Dock="Right" Name="Apply" Content="保存并关闭" FontWeight="SemiBold"/>
+      <Button DockPanel.Dock="Right" Name="CloseSettings" Content="关闭" IsCancel="True"/>
+      <TextBlock Name="Notice" Foreground="#495672" VerticalAlignment="Center" Margin="0,0,8,0"/>
+    </DockPanel>
+    <TabControl Name="Tabs" Padding="12" BorderBrush="#DEE2EA">
+      <TabItem Header="通用">
+        <ScrollViewer VerticalScrollBarVisibility="Auto"><StackPanel>
+          <CheckBox Name="Startup" Content="登录 Windows 后启动 Freefall"/>
+          <CheckBox Name="Tray" Content="启动时收起到系统托盘"/>
+          <CheckBox Name="Single" Content="启动时默认只共享一个窗口"/>
+          <TextBlock Text="主面板主题" Margin="0,14,0,0"/>
+          <ComboBox Name="Theme"><ComboBoxItem Content="明亮"/><ComboBoxItem Content="深色"/><ComboBoxItem Content="跟随 Windows"/></ComboBox>
+          <TextBlock Text="鼠标接管容差（物理像素）"/>
+          <Slider Name="Tolerance" Minimum="0" Maximum="12" TickFrequency="1" IsSnapToTickEnabled="True" TickPlacement="BottomRight" Margin="0,8"/>
+          <TextBlock Text="{Binding ElementName=Tolerance,Path=Value,StringFormat=当前 {0} px}"/>
+          <TextBlock Text="默认 0 即移动时接管。点击、滚轮、键盘和连按两次 Esc 始终生效。" Foreground="#52617B" Margin="0,6,0,14"/>
+          <Button Name="Storage" Content="管理长期记忆与任务历史…" HorizontalAlignment="Left"/>
+        </StackPanel></ScrollViewer>
+      </TabItem>
+      <TabItem Header="快捷键">
+        <ScrollViewer VerticalScrollBarVisibility="Auto"><StackPanel>
+          <TextBlock Text="点击输入框，按下包含 Ctrl、Alt 或 Win 的组合键。" Margin="0,0,0,18"/>
+          <StackPanel Name="KeyFields"/>
+          <Button Name="Defaults" Content="恢复默认组合" HorizontalAlignment="Left"/>
+          <TextBlock Text="保存时检查占用。停止快捷键和连按两次 Esc 均可中断任务。" Foreground="#52617B" Margin="0,14"/>
+        </StackPanel></ScrollViewer>
+      </TabItem>
+      <TabItem Header="模型">
+        <ScrollViewer VerticalScrollBarVisibility="Auto"><StackPanel>
+          <TextBlock Text="规划模型"/>
+          <ComboBox Name="Planner" IsEditable="True" IsTextSearchEnabled="False"/>
+          <TextBlock Text="核验模型"/>
+          <TextBox Name="Decision" MaxLength="160"/>
+          <TextBlock Text="Live 实时模型"/>
+          <TextBox Name="Live" MaxLength="160"/>
+          <TextBlock Text="选择仅在本次运行生效。启动时从项目 .env 读取模型、服务地址与密钥。可在主面板管理凭据。" Foreground="#52617B"/>
+          <Button Name="Ping" Content="测试规划模型连接" HorizontalAlignment="Left"/>
+          <TextBlock Text="测试仅发送一句固定英文，可能产生少量费用。使用项目配置，不发送屏幕和任务内容。"/>
+        </StackPanel></ScrollViewer>
+      </TabItem>
+      <TabItem Header="语音">
+        <ScrollViewer VerticalScrollBarVisibility="Auto"><StackPanel>
+          <TextBlock Text="语音选项即时生效，点击下方「保存本机偏好」可在下次启动时沿用。" Foreground="#52617B"/>
+          <ContentControl Name="VoiceHost"/>
+        </StackPanel></ScrollViewer>
+      </TabItem>
+      <TabItem Header="本地模型" Name="LocalTab">
+        <ScrollViewer VerticalScrollBarVisibility="Auto"><StackPanel>
+          <TextBlock Name="Hardware" Text="正在检测本地运行环境…" Margin="0,0,0,8"/>
+          <ListBox Name="SpeechModels" MinHeight="124" Padding="4"/>
+          <WrapPanel Name="ModelButtons">
+            <Button Name="Install" Content="下载 / 修复"/>
+            <Button Name="Verify" Content="校验"/>
+            <Button Name="Remove" Content="移除"/>
+            <Button Name="Use" Content="启用听写"/>
+          </WrapPanel>
+          <DockPanel>
+            <Button Name="CancelJob" Content="取消" DockPanel.Dock="Right" IsEnabled="False"/>
+            <ProgressBar Name="Progress" Maximum="100" Height="6" Margin="0,0,8,0"/>
+          </DockPanel>
+          <TextBlock Name="Job" Foreground="#485574"/>
+          <WrapPanel><Button Name="Reload" Content="刷新"/><Button Name="Fallback" Content="切回 Windows 听写"/></WrapPanel>
+          <TextBlock Text="模型从 Hugging Face 下载并校验 SHA-256。启用和移除立即生效。识别在本机执行，提交任务仍会按共享设置发送文字和画面。" Foreground="#52617B"/>
+        </StackPanel></ScrollViewer>
+      </TabItem>
+      <TabItem Header="助手">
+        <ScrollViewer VerticalScrollBarVisibility="Auto"><StackPanel>
+          <CheckBox Name="Buddy" Content="显示桌面助手"/>
+          <CheckBox Name="Follow" Content="面板收起且没有任务时跟随鼠标"/>
+          <TextBlock Text="助手移动速度" Margin="0,14,0,0"/>
+          <Slider Name="Speed" Minimum="0.5" Maximum="2" TickFrequency="0.25" IsSnapToTickEnabled="True" TickPlacement="BottomRight" Margin="0,8"/>
+          <TextBlock Text="{Binding ElementName=Speed,Path=Value,StringFormat=速度 {0}×}"/>
+          <CheckBox Name="Draw" Content="允许屏幕标注和控件跟随"/>
+          <CheckBox Name="Exclude" Content="从截图中排除助手与标注（推荐）"/>
+          <CheckBox Name="Remember" Content="用面板快捷键唤起时记住原输入框和选区"/>
+          <TextBlock Text="仅在本机暂存 5 分钟。可将选区放入任务草稿，或确认后将文字写回原位置。密码框和无法核实选区的控件会跳过。" Foreground="#52617B"/>
+        </StackPanel></ScrollViewer>
+      </TabItem>
+    </TabControl>
+  </DockPanel>
+</Window>

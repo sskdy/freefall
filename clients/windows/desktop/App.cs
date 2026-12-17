@@ -23,8 +23,7 @@ namespace Freefall
         [DllImport("user32.dll")] static extern bool SetForegroundWindow(IntPtr hwnd);
         [DllImport("user32.dll")] static extern bool SetWindowDisplayAffinity(IntPtr hwnd, uint affinity);
         [DllImport("user32.dll")] static extern short GetAsyncKeyState(int key);
-        const int HotKey = 0x312, Toggle = 1, Voice = 2;
-        const uint CtrlAltOnce = 2 | 1 | 0x4000;
+        const int HotKey = 0x312;
 
         readonly Window panel = Load("Panel.xaml");
         readonly Buddy buddy = new Buddy();
@@ -178,6 +177,9 @@ namespace Freefall
                 speech.Stop(true);
             };
             InitVoice();
+            InitOrigin();
+            follow.Tick += FollowPointer;
+            Btn("Settings").Click += delegate { ShowSettings(); };
             Get<CheckBox>("Speak").Unchecked += delegate { Silence(); };
             windows = Get<ComboBox>("Windows");
             partners = Get<ListBox>("Partners");
@@ -291,8 +293,9 @@ namespace Freefall
             panel.Closed += delegate {
                 if (automation != null) automation.Dispose();
                 if (idleHost != null) idleHost.Dispose();
-                UnregisterHotKey(handle, Toggle);
-                UnregisterHotKey(handle, Voice);
+                bindings.ReleaseUnused(new int[0], id => UnregisterHotKey(handle, id));
+                follow.Stop();
+                ForgetOrigin();
                 tray.Dispose();
                 expiry.Stop();
                 release.Stop();
@@ -315,15 +318,15 @@ namespace Freefall
                 tray.MouseClick += (s, e) => { if (e.Button == Forms.MouseButtons.Left) ShowPanel(); };
                 var menu = new Forms.ContextMenuStrip();
                 menu.Items.Add("打开 Freefall", null, (s, e) => ShowPanel());
+                menu.Items.Add("设置", null, (s,e) => { ShowPanel(); ShowSettings(); });
                 menu.Items.Add("停止任务", null, (s, e) => Stop());
                 menu.Items.Add("清除屏幕标注", null, (s, e) => ink.Clear());
                 menu.Items.Add("退出", null, (s, e) => panel.Close());
                 tray.ContextMenuStrip = menu;
                 HwndSource.FromHwnd(handle).AddHook(WindowMessage);
-                if (!RegisterHotKey(handle, Toggle, CtrlAltOnce, (uint)KeyInterop.VirtualKeyFromKey(Key.Space)))
-                    Get<TextBlock>("Shortcut").Text = "快捷键被占用 · 请用托盘";
-                if (RegisterHotKey(handle, Voice, CtrlAltOnce, (uint)KeyInterop.VirtualKeyFromKey(Key.V)))
-                    Btn("Mic").ToolTip = "按住 Ctrl + Alt + V 说话 · 松开后核对文字";
+                try { Bind(DesktopOptions.Read(), null); }
+                catch (Exception) { Bind(new DesktopOptions(), null); }
+                ApplyAppearance();
             }
             try
             {
@@ -349,13 +352,18 @@ namespace Freefall
                 demo = (string)models.Items[0];
                 models.SelectedItem = smoke ? demo : selected;
                 ready = true;
+                if (!smoke) shareOne.IsChecked = options.Single;
                 Refresh();
                 Status(Demo ? "就绪 · 可直接试用离线演示" : "已加载 .env · " + selected);
                 input.Focus();
+                if (!smoke && options.Tray) Collapse();
                 if (smoke) {
+                    Smoke.CheckSettings();
                     Smoke.CheckLibrary(new LibraryView(panel, demo, null));
                     Smoke.CheckVoice();
                     await LoadDevices();
+                    ApplyAppearance();
+                    ShowSettings();
                     if (!loadedDevices || CloudVoice || Choice("Microphone") != null)
                         throw new InvalidOperationException("Voice settings did not initialize");
                     SetReply("多行回答\n第二行");
@@ -366,7 +374,7 @@ namespace Freefall
             }
             catch (Exception e) {
                 Status(e.Message);
-                if (smoke) Application.Current.Shutdown(2);
+                if (smoke) { Console.Error.WriteLine(e); Application.Current.Shutdown(2); }
             }
         }
 
@@ -374,8 +382,15 @@ namespace Freefall
         {
             if (message == HotKey) {
                 handled = true;
-                if (libraryOpen) return IntPtr.Zero;
-                if (w.ToInt32() == Voice) {
+                var action = bindings.Resolve(options.Keys, w.ToInt32());
+                if (settings != null && action != ShortcutAction.Unknown && RecordExisting(action)) return IntPtr.Zero;
+                if (action == ShortcutAction.Stop) {
+                    Stop();
+                    if (worker == null && speech.Active) { speech.Dispose(); Refresh(); Status("听写已取消"); }
+                    return IntPtr.Zero;
+                }
+                if (action == ShortcutAction.Unknown || libraryOpen || settings != null || summoning || inserting) return IntPtr.Zero;
+                if (action == ShortcutAction.Talk) {
                     Silence();
                     if (worker == null && !speech.Active) {
                         ShowPanel();
@@ -383,13 +398,14 @@ namespace Freefall
                     }
                 }
                 else if (panel.IsActive && worker == null) Collapse();
-                else ShowPanel();
+                else Summon();
             }
             return IntPtr.Zero;
         }
 
         void ShowPanel()
         {
+            if (worker == null) buddy.Hide();
             panel.Show();
             panel.Activate();
             if (worker == null) input.Focus();
@@ -518,6 +534,8 @@ namespace Freefall
 
         void Refresh()
         {
+            Btn("Settings").IsEnabled = ready && worker == null && !speech.Active && !saving;
+            Get<StackPanel>("Original").IsEnabled = worker == null && !speech.Active;
             Btn("Library").IsEnabled = ready && worker == null && !speech.Active && !saving;
             Visible("Hint", input.Text.Length == 0);
             Visible("Volume", speech.Active);
@@ -598,13 +616,6 @@ namespace Freefall
                   (Memory ? " 附带同一模式和范围内的近期问答摘要。" : "");
         }
 
-        static bool Held()
-        {
-            return GetAsyncKeyState((int)Forms.Keys.V) < 0 &&
-                   GetAsyncKeyState((int)Forms.Keys.ControlKey) < 0 &&
-                   GetAsyncKeyState((int)Forms.Keys.Menu) < 0;
-        }
-
         void Silence()
         {
             StopAudio();
@@ -683,7 +694,7 @@ namespace Freefall
                 shared = SelectedWindows();
                 activeWindow = 0;
                 var request = new { text = Demo ? "Demo" : input.Text.Trim(), provider = models.Text.Trim(),
-                                    application_scope = AppScope, local_only = LocalOnly,
+                                    application_scope = AppScope, local_only = LocalOnly, motion_tolerance = options.Tolerance,
                                     smart = !Realtime && !LocalOnly && (Drive || Background) && Get<CheckBox>("Smart").IsChecked == true,
                                     overview = Overview, native_voice = NativeVoice,
                                     authorization = Background && !AppScope ?

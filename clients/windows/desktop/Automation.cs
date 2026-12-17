@@ -16,7 +16,7 @@ namespace Freefall
 {
     // UI Automation providers are synchronous and can hang. This process has
     // no UI of its own. Its owner imposes a hard deadline on every request.
-    sealed class Automation
+    sealed partial class Automation
     {
         [DllImport("user32.dll")] static extern IntPtr SetThreadDpiAwarenessContext(IntPtr value);
         [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr h, out int pid);
@@ -318,6 +318,16 @@ namespace Freefall
             if (original == null || original.Length > MaxLength) return null;
             var range = new WriteRange { Anchor = id, Original = original, End = original.Length, Whole = true };
             object pattern;
+            var info = target.Node.Current;
+            if (NativeEditor(info.ClassName) && info.NativeWindowHandle != 0) {
+                int start, end;
+                GetSelection(new IntPtr(info.NativeWindowHandle), EM_GETSEL, out start, out end);
+                if (start < 0 || end < start || end > original.Length) return null;
+                range.Start = start;
+                range.End = end;
+                range.Whole = false;
+                return range;
+            }
             if (!target.Readable || !target.Node.TryGetCurrentPattern(TextPattern.Pattern, out pattern)) return range;
             var document = (TextPattern)pattern;
             if (document.SupportedTextSelection == SupportedTextSelection.None) return range;
@@ -400,7 +410,9 @@ namespace Freefall
                     text = range.Original.Substring(0, range.Start) + (string)request["text"] +
                         range.Original.Substring(range.End);
                 } else text = (string)request["text"];
-                value.SetValue(text);
+                if (op == "commit_write" && NativeEditor(info.ClassName) && info.NativeWindowHandle != 0)
+                    ReplaceNative(new IntPtr(info.NativeWindowHandle), (string)request["text"]);
+                else value.SetValue(text);
                 var elapsed = Stopwatch.StartNew();
                 do {
                     if (t.Node.Current.IsPassword || !Inside(t.Node) || !t.Runtime.SequenceEqual(t.Node.GetRuntimeId()))
@@ -439,6 +451,10 @@ namespace Freefall
         {
             Rect root = VerifyWindow((Map)request["window"]);
             string op = (string)request["op"];
+            if (op == "remember" || op == "selection" || op == "insert") {
+                if (!(bool)request["background"]) throw new InvalidOperationException();
+                return OriginalField(request, op, root);
+            }
             if (op == "read") return Read(request, root);
             if (op == "track") return Track(request, root);
             if (!(bool)request["background"]) throw new InvalidOperationException();
