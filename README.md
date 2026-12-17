@@ -3,8 +3,8 @@
 <p align="center">用中文说出任务，让桌面助手在屏幕上标出下一步，或在你授权后操作窗口。</p>
 
 <p align="center">
-  <a href="https://github.com/sskdy/freefall/archive/refs/heads/main.zip"><strong>下载 Windows 增强版源码 ZIP</strong></a>　·　
-  <a href="#安装与启动">安装与启动</a>　·　
+  <a href="https://github.com/sskdy/freefall/releases/download/windows-v0.2.1/Freefall-Windows-0.2.1-x64.msi"><strong>下载 Windows x64 安装包 · 0.2.1</strong></a>　·　
+  <a href="https://github.com/sskdy/freefall/releases/tag/windows-v0.2.1">发布说明</a>　·　<a href="#安装与启动">安装与启动</a>　·　
   <a href="clients/windows/README.md">Windows 详细指南</a>　·　
   <a href="README.en.md">English</a>
 </p>
@@ -18,7 +18,7 @@
 
 这是 [sskdy 维护的 Windows 分支](https://github.com/sskdy/freefall)，基于 [Freefall 原项目](https://github.com/walidboulanouar/freefall) 开发。桌面端采用 WPF，提供中文面板、系统托盘和全局快捷键。
 
-> **首次使用**　上方 ZIP 包含当前 `main` 分支的源码，需要在本机构建。上游发布的 MSI 不包含本仓库的全部增强功能。无需 API Key 就能试用离线演示。
+> **首次使用**　推荐使用本仓库的 MSI，已内置 Python 和桌面服务，无需安装开发工具。无需 API Key 就能试用离线演示。
 
 ## 选择适合你的模式
 
@@ -33,6 +33,18 @@
 这些示例需要配置相应模型。离线演示按固定脚本运行。飞书、浏览器和 Office 的后台操作取决于应用版本及其开放的 UI Automation 控件。
 
 ## 安装与启动
+
+### 直接安装
+
+1. 确认系统为 Windows x64，已启用 .NET Framework 4.8。下载 [Freefall Windows 0.2.1 安装包（约 54 MiB）](https://github.com/sskdy/freefall/releases/download/windows-v0.2.1/Freefall-Windows-0.2.1-x64.msi)。
+2. 退出正在运行的 Freefall，双击 MSI 为当前用户安装。在开始菜单搜索 **Freefall Windows** 并启动。
+3. 点击 **试用演示** 体验本机标注。按 **Ctrl + Alt + Space** 呼出面板，连按两次 **Esc** 停止任务。
+
+安装目录为 `%LOCALAPPDATA%\FreefallWindows`。可在 Windows 的“已安装的应用”中卸载。此版本包含 WPF 客户端，不包含独立 Rust 命令行客户端。
+
+> 安装包尚未进行代码签名，Windows 可能提示或阻止运行。请从本仓库下载，并使用 PowerShell 的 `Get-FileHash .\Freefall-Windows-0.2.1-x64.msi` 对照 [SHA-256 校验文件](https://github.com/sskdy/freefall/releases/download/windows-v0.2.1/SHA256SUMS.txt)。请勿关闭系统安全防护。
+
+### 从源码构建（可选）
 
 准备 **Windows x64**、**.NET Framework 4.8**、**Python 3.11** 和 [uv](https://docs.astral.sh/uv/getting-started/installation/)。推荐使用 Python 3.11 以兼容可选的本地语音组件。
 
@@ -58,7 +70,7 @@
 
 ## 接入自己的模型
 
-在项目根目录创建 `.env`。已有配置可以直接编辑，避免覆盖原文件。以下以百炼的 OpenAI 兼容接口为例，请把模型名和密钥替换为你已开通的值。
+**安装包用户**打开资源管理器，在地址栏输入 `%LOCALAPPDATA%\FreefallWindows`。**源码用户**打开项目根目录。在对应目录将 `.env.example` 复制为 `.env`。已有配置可以直接编辑，避免覆盖原文件。以下以百炼的 OpenAI 兼容接口为例，请把模型名和密钥替换为你已开通的值。
 
 ```dotenv
 FREEFALL_PROVIDER=openai-compatible:你的视觉模型名
