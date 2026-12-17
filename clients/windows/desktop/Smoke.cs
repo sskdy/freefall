@@ -20,6 +20,19 @@ namespace Freefall
                 throw new InvalidOperationException("History search or timing display failed");
         }
 
+        public static void CheckVoice()
+        {
+            using (var input = new AudioPipe()) {
+                input.Feed(new byte[] { 1, 2 });
+                input.Feed(new byte[] { 3, 4 });
+                input.Finish();
+                var buffer = new byte[3];
+                if (input.Read(buffer, 0, 3) != 3 || buffer[2] != 3 ||
+                    input.Read(buffer, 0, 3) != 1 || buffer[0] != 4 || input.Read(buffer, 0, 1) != 0)
+                    throw new InvalidOperationException("Audio stream did not drain correctly");
+            }
+        }
+
         static void CheckHistory()
         {
             var json = new JavaScriptSerializer();

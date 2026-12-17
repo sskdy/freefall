@@ -1,6 +1,7 @@
 using System;
 using System.Linq;
 using System.Speech.Recognition;
+using System.Speech.AudioFormat;
 using System.Windows.Threading;
 using System.Threading.Tasks;
 
@@ -10,6 +11,12 @@ namespace Freefall
     sealed class Dictation : IDisposable
     {
         SpeechRecognitionEngine engine;
+        public string Recognizer;
+        public object Microphone;
+        public bool Whisper;
+        public string Model, Url, Language;
+        Worker capture;
+        AudioPipe audio;
         readonly DispatcherTimer limit = new DispatcherTimer { Interval = TimeSpan.FromSeconds(45) };
         readonly Dispatcher dispatcher = Dispatcher.CurrentDispatcher;
         bool starting;
@@ -17,17 +24,18 @@ namespace Freefall
         bool stopping, released;
         public event Action<int> Level;
         public event Action<string> Preview;
-        public bool Active { get { return starting || engine != null; } }
+        public bool Active { get { return starting || engine != null || capture != null; } }
 
         public Dictation()
         {
             limit.Tick += delegate { Stop(); };
         }
 
-        static SpeechRecognitionEngine Open()
+        static SpeechRecognitionEngine Open(string id)
         {
             var installed = SpeechRecognitionEngine.InstalledRecognizers();
-            var info = installed.FirstOrDefault(r => r.Culture.Equals(System.Globalization.CultureInfo.CurrentUICulture))
+            var info = !String.IsNullOrEmpty(id) ? installed.FirstOrDefault(r => r.Id == id) :
+                installed.FirstOrDefault(r => r.Culture.Equals(System.Globalization.CultureInfo.CurrentUICulture))
                 ?? installed.FirstOrDefault();
             if (info == null) throw new InvalidOperationException("请在 Windows 中安装语音识别语言包。");
             var speech = new SpeechRecognitionEngine(info);
@@ -39,6 +47,45 @@ namespace Freefall
             catch { speech.Dispose(); throw; }
         }
 
+        async Task Capture(int ticket, VoiceRequest request, Action<string> append, Action<string, bool> done,
+                           bool continuous)
+        {
+            try {
+                var child = capture = new Worker();
+                await child.Submit(new { voice = "listen", microphone = Microphone, engine = Whisper ? "whisper" : "windows",
+                                         model = Model, url = Url, language = Language });
+                if (ticket != generation) return;
+                if (stopping) child.Send(new { finish = true });
+                bool finished = false;
+                int code = await child.Read(msg => {
+                    if (ticket != generation) return;
+                    switch ((string)msg["type"]) {
+                        case "error": throw new InvalidOperationException((string)msg["text"]);
+                        case "pcm": audio.Feed(Convert.FromBase64String((string)msg["pcm"])); break;
+                        case "level": if (Level != null) Level((int)msg["value"]); break;
+                        case "words":
+                            string words = (string)msg["text"];
+                            if (String.IsNullOrWhiteSpace(words)) request.Reject();
+                            else {
+                                if (!continuous) request.Append(words);
+                                append(words);
+                            }
+                            break;
+                        case "finished": finished = true; break;
+                    }
+                });
+                if (ticket != generation) return;
+                if (code != 0 || !finished) throw new InvalidOperationException("录音中断，请检查输入设备");
+                if (audio != null) { audio.Finish(); return; }
+                bool submit = released && !request.Incomplete;
+                Dispose();
+                done("听写结束，请核对文字", submit);
+            }
+            catch (Exception e) {
+                if (ticket == generation) { Dispose(); done(e.Message, false); }
+            }
+        }
+
         public async Task Listen(VoiceRequest request, Action<string> append, Action<string, bool> done,
                                  Func<bool> stillHeld, bool continuous = false)
         {
@@ -47,16 +94,27 @@ namespace Freefall
             starting = true;
             try
             {
-                var source = await Task.Run(() => Open());
+                if (Whisper) {
+                    if (!stillHeld()) { Dispose(); done("已松开快捷键，请按住说话", false); return; }
+                    if (!continuous) limit.Start();
+                    await Capture(ticket, request, append, done, continuous);
+                    return;
+                }
+                var source = await Task.Run(() => Open(Recognizer));
                 if (ticket != generation) { source.Dispose(); return; }
-                if (!stillHeld()) {
+                if (!stillHeld() || stopping) {
                     source.Dispose();
                     Dispose();
                     done("已松开快捷键，请按住说话", false);
                     return;
                 }
                 engine = source;
-                source.SetInputToDefaultAudioDevice();
+                if (Microphone == null) source.SetInputToDefaultAudioDevice();
+                else {
+                    audio = new AudioPipe();
+                    source.SetInputToAudioStream(audio, new SpeechAudioFormatInfo(24000,
+                        AudioBitsPerSample.Sixteen, AudioChannel.Mono));
+                }
                 source.AudioLevelUpdated += (s, e) => dispatcher.BeginInvoke(new Action(() => {
                     if (source == engine && Level != null) Level(e.AudioLevel);
                 }));
@@ -84,7 +142,8 @@ namespace Freefall
                         "部分语音未识别，请核对后手动发送" : "听写结束，请核对文字", submit);
                 }));
                 source.RecognizeAsync(RecognizeMode.Multiple);
-                if (!continuous) limit.Start(); // Live is bounded by the worker's session deadline.
+                if (!continuous) limit.Start();
+                if (audio != null) await Capture(ticket, request, append, done, continuous);
             }
             catch (Exception e) {
                 if (ticket == generation) { Dispose(); done(e.Message, false); }
@@ -95,10 +154,12 @@ namespace Freefall
         public void Stop(bool keyReleased = false)
         {
             limit.Stop();
-            if (engine != null && !stopping) {
+            if (Active && !stopping) {
                 stopping = true;
                 released = keyReleased;
-                engine.RecognizeAsyncStop();
+                if (capture != null) {
+                    if (capture.Submitted) capture.Send(new { finish = true });
+                } else if (engine != null) engine.RecognizeAsyncStop();
             }
         }
 
@@ -108,6 +169,8 @@ namespace Freefall
             starting = stopping = released = false;
             limit.Stop();
             if (Preview != null) Preview(null);
+            if (capture != null) { capture.Dispose(); capture = null; }
+            if (audio != null) { audio.Finish(); audio = null; }
             var old = engine;
             engine = null;
             if (old != null) old.Dispose();

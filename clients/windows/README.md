@@ -33,14 +33,14 @@ Without a configured default the app starts in offline demo mode. Keep
 
 - Use **Ctrl+Alt+Space** or the tray icon to open the panel. The minus button
   hides it. The close button quits. Hold **Ctrl+Alt+V** to dictate and release
-  to stop. The microphone button also toggles dictation. Both use the local
-  Windows desktop speech recognizer, with a 45-second limit. Interim speech
+  to stop. The microphone button also toggles dictation. Both use the selected local
+  recognizer with a 45-second limit. Windows interim speech
   appears below the volume meter. Only recognized phrases enter the editor.
   Review the text before submitting or enable **松开发送** to send the
   task and screenshot on shortcut release. It applies to an unchanged
   transcript started with an empty field and a real model. Manual dictation,
   errors, incomplete speech and timeouts never auto-submit. Control still requires approval.
-  Enable **本地朗读回复** to hear model replies using a
+  Enable **朗读回复** to hear model replies using a
   Windows voice. Starting dictation cancels speech.
 - The default **fake:demo** uses real screenshots and a scripted plan offline.
   It ignores the prompt. For your own task expand **模型和密钥**, choose or
@@ -136,19 +136,73 @@ memory. The optional local task archive can still record the request text.
   screenshot pixels, which can differ from desktop pixels. This replaces
   the clipboard. Preview leaves the clipboard alone.
 
-**模型核验** allows extra calls to the selected image-capable planner in
-non-Live control and background tasks. It assesses risk and checks the
-result against the screen. These calls may incur charges. An unavailable
-risk assessment requires confirmation. A missing completion verdict leaves
-the result unverified. Instant commands do not use this option.
+### Authorization and verification
 
-**授权本次标签切换** only applies to the current background task. After
-initial consent, an enabled, named, low-risk UIA tab with a SelectionItem
-pattern outside menus and dialogs can be selected without another prompt.
-Writes, button presses, opening targets and clipboard changes still ask.
+For **后台 · 单窗口**, choose one of three policies. Confirm the window and
+task first. Each task resets the picker to **谨慎**.
+
+| Policy | Operations allowed after initial approval |
+| --- | --- |
+| 谨慎 | Confirm each input and scroll |
+| 智能 | Scroll and select low-risk tabs |
+| 任务授权 | Also select low-risk list rows and expand or collapse tree nodes |
+
+For navigation, the target must have a name, an enabled UIA pattern and
+a matching role, outside menus and dialogs. A missing or failed risk
+decision requires confirmation. Text input, clipboard writes, opening
+targets, toggles and button presses always require approval. Live,
+whole-desktop control and application sharing have separate policies.
+
+**模型核验** allows extra calls with screenshots and task context in
+non-Live control and background tasks. Enter an image-capable
+`vendor:model` or set `FREEFALL_DECISION_PROVIDER` in the project `.env`.
+A blank field uses the planner. A different verifier uses its own provider
+configuration, independent of any temporary or saved planner key. These
+calls may incur charges. Instant commands stay local. A missing completion
+verdict leaves the result unverified.
+
 If the target becomes stale before dispatch, the background planner drops
 the batch and can replan from a fresh observation up to twice. An uncertain
 write stops execution. Verification never resends the write.
+
+### Reply actions
+
+**最近回答** shows the last assistant response. **复制回答** copies it as
+plain text. **继续润色** prepares an editable Guide prompt. Review the
+draft and screen scope before submitting.
+
+For **插入或改写选区**, choose a window and an editable control. Review
+the proposed scope and text. The local write path accepts up to 2,000
+characters, with no planner, screenshot, Enter key or history entry.
+Windows edit controls insert at the caret or replace the selection.
+For browser and Feishu controls, support depends on the exposed UIA
+patterns. When only a writable value is available, the confirmation
+explicitly describes whole-field replacement. A changed selection or
+value stops the write. Check the destination manually if verification fails.
+
+Word uses the main document selection. Excel uses the selected rectangle,
+with tabs between columns and newlines between rows. PowerPoint replaces
+all text in the selected text box. Copy the reply manually if the target
+does not expose a compatible editor.
+
+### Voice preferences
+
+Expand **语音设置** to choose the microphone for dictation and Live.
+Refresh after connecting a device. If a selected device's index or name
+changes, reselect it before recording. Choose an installed Windows speech
+recognizer or run a local Whisper-compatible server and enter its loopback
+base URL, model and language code. The default URL is
+http://127.0.0.1:8178/v1. Whisper uses bounded utterances and stops when
+recognition falls behind. A Live model receives audio directly after
+consent, independently of the dictation engine.
+
+Use **试听** to check voice and speed. **朗读回复** is optional. Windows
+synthesis is the default. OpenAI cloud speech sends reply text to the
+official speech endpoint and can incur charges. It needs a separate
+OPENAI_API_KEY. A failed request falls back to Windows speech.
+**保存本机偏好** stores device, recognizer, Whisper model and language,
+voices and speed in the current user's registry. Cloud speech and the
+custom Whisper URL apply to the current session only.
 
 ### Memory and task history
 
@@ -186,7 +240,7 @@ even though the client filters recognized credentials.
 
 Choose **Live · 实时指导**. Choose a window for private sharing or leave
 the box unchecked for the entire display. Review the sharing prompt before
-approving. This mode only explains and draws. Use **本地朗读回复** with headphones
+approving. This mode only explains and draws. Use **朗读回复** with headphones
 for spoken replies. Use the tray stop command or press Esc twice to end
 the session. Each session has the configured `max_seconds` limit (120 seconds
 by default). The next session requires fresh permission.
@@ -349,7 +403,7 @@ use an offline planner. The credential tests use a simulated vault.
 ```powershell
 & ./clients/windows/desktop/test-voice.ps1
 $env:FREEFALL_WINDOWS_E2E = "1"
-.venv/Scripts/python.exe -B -m pytest -p no:cacheprovider tests/test_desktop.py tests/test_desktop_actions.py tests/test_desktop_guide.py tests/test_desktop_live.py tests/test_desktop_automation.py tests/test_desktop_env.py tests/test_desktop_keys.py tests/test_desktop_library.py tests/test_window_session.py
+.venv/Scripts/python.exe -B -m pytest -p no:cacheprovider tests/test_desktop.py tests/test_desktop_actions.py tests/test_desktop_workflows.py tests/test_desktop_guide.py tests/test_desktop_live.py tests/test_desktop_automation.py tests/test_desktop_env.py tests/test_desktop_keys.py tests/test_desktop_library.py tests/test_window_session.py
 ```
 
 To exercise installed applications, build the desktop client first and

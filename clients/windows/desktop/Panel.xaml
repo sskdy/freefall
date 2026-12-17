@@ -38,6 +38,18 @@
         <TextBlock Name="Shortcut" Text="Ctrl + Alt + Space" FontSize="12" Foreground="#737984" VerticalAlignment="Center" Margin="12,4,0,0"/>
       </DockPanel>
       <StackPanel Name="Editor">
+        <Border Name="ReplyCard" Visibility="Collapsed" Background="#F4F5F8" Padding="12" CornerRadius="12" Margin="0,14,0,0">
+          <StackPanel>
+            <TextBlock Text="最近回答" FontWeight="SemiBold"/>
+            <TextBox Name="ReplyText" IsReadOnly="True" TextWrapping="Wrap" Background="Transparent"
+                     BorderThickness="0" VerticalScrollBarVisibility="Auto" MaxLines="5" Margin="0,7"/>
+            <WrapPanel>
+              <Button Name="CopyReply" Content="复制回答" Background="White"/>
+              <Button Name="PolishReply" Content="继续润色" Margin="6,0" Background="White"/>
+              <Button Name="WriteReply" Content="插入或改写选区" Background="#E1E9FF"/>
+            </WrapPanel>
+          </StackPanel>
+        </Border>
         <Border Name="Compose" Background="#F4F5F8" CornerRadius="13" Padding="14,12" Margin="0,18,0,12">
           <Grid>
             <TextBlock Name="Hint" Text="想让我在屏幕上做什么？" Foreground="#737984" FontSize="16" IsHitTestVisible="False"/>
@@ -53,7 +65,7 @@
         </StackPanel>
         <DockPanel>
           <Button DockPanel.Dock="Right" Name="Start" Background="#DE4619" Foreground="White" FontWeight="SemiBold" Content="开始预演  ↵" MinWidth="112"/>
-          <Button Name="Mic" Content="听写" ToolTip="使用 Windows 本地语音识别，点击结束" Margin="0,0,8,0"/>
+          <Button Name="Mic" Content="听写" ToolTip="使用所选本地听写引擎，点击结束" Margin="0,0,8,0"/>
           <ComboBox Name="Mode" SelectedIndex="0" VerticalContentAlignment="Center" Margin="0,0,10,0" Padding="8,5">
             <ComboBoxItem Content="预演 · 不操作"/>
             <ComboBoxItem Content="控制 · 需授权"/>
@@ -69,8 +81,53 @@
           <CheckBox Name="Private" Content="只共享一个窗口" VerticalAlignment="Center" FontSize="13"/>
           <CheckBox Name="AutoSend" Content="松开发送" Margin="18,0,0,0" VerticalAlignment="Center" FontSize="13"
                     ToolTip="从空输入框按住 Ctrl + Alt + V 说话，松开后提交文字和截图。控制仍需授权。"/>
-          <CheckBox Name="Speak" Content="本地朗读回复" HorizontalAlignment="Right" VerticalAlignment="Center" FontSize="13"/>
+          <CheckBox Name="Speak" Content="朗读回复" HorizontalAlignment="Right" VerticalAlignment="Center" FontSize="13"/>
         </DockPanel>
+        <Expander Name="VoiceSettings" Header="语音设置" Margin="0,10,0,0">
+          <StackPanel Margin="5,6,5,0">
+            <DockPanel>
+              <Button Name="ReloadDevices" Content="刷新设备" DockPanel.Dock="Right" Padding="8,5" Margin="6,0,0,0"/>
+              <TextBlock Text="麦克风" Margin="0,0,10,0" VerticalAlignment="Center"/>
+              <ComboBox Name="Microphone" Padding="6" AutomationProperties.Name="听写与 Live 麦克风"/>
+            </DockPanel>
+            <TextBlock Text="听写引擎和语言" Margin="0,10,0,4"/>
+            <ComboBox Name="SpeechEngine" Padding="6" SelectedIndex="0">
+              <ComboBoxItem Content="Windows 本地听写"/>
+              <ComboBoxItem Content="本机 Whisper 服务"/>
+            </ComboBox>
+            <ComboBox Name="Recognizer" Padding="6" Margin="0,5,0,0" AutomationProperties.Name="Windows 识别语言"/>
+            <StackPanel Name="WhisperOptions" Visibility="Collapsed">
+              <TextBlock Text="本机服务地址、模型和语言代码（auto、zh、en 等）" FontSize="12" Margin="0,6,0,3"/>
+              <TextBox Name="WhisperUrl" Padding="5" Text="http://127.0.0.1:8178/v1" MaxLength="256" AutomationProperties.Name="本机服务地址"/>
+              <DockPanel Margin="0,5,0,0">
+                <TextBox Name="WhisperLanguage" DockPanel.Dock="Right" Width="90" Text="auto" MaxLength="16" Padding="5" AutomationProperties.Name="语言代码"/>
+                <TextBox Name="WhisperModel" Padding="5" Margin="0,0,6,0" MaxLength="128" AutomationProperties.Name="本地模型" ToolTip="留空使用默认模型"/>
+              </DockPanel>
+            </StackPanel>
+            <TextBlock Text="实时模型直接接收原声，仅使用上方麦克风设置。" FontSize="12" Foreground="#5A606C" Margin="0,5,0,8"/>
+            <TextBlock Text="朗读引擎和音色" Margin="0,0,0,4"/>
+            <ComboBox Name="OutputEngine" SelectedIndex="0" Padding="6">
+              <ComboBoxItem Content="Windows 系统朗读"/>
+              <ComboBoxItem Content="OpenAI 云朗读 · 发送回复文字，额外计费"/>
+            </ComboBox>
+            <ComboBox Name="SystemVoice" Margin="0,5,0,0" Padding="6" AutomationProperties.Name="系统音色"/>
+            <StackPanel Name="CloudOptions" Visibility="Collapsed">
+              <TextBlock Text="需单独配置 OPENAI_API_KEY。每次启动默认使用本地朗读。" TextWrapping="Wrap" FontSize="12" Margin="0,5"/>
+              <ComboBox Name="CloudVoice" Padding="6" AutomationProperties.Name="OpenAI 音色"/>
+            </StackPanel>
+            <DockPanel Margin="0,8,0,0">
+              <TextBlock Text="慢" DockPanel.Dock="Left"/>
+              <TextBlock Text="快" DockPanel.Dock="Right"/>
+              <Slider Name="Rate" Minimum="-5" Maximum="5" IsSnapToTickEnabled="True" TickFrequency="1"
+                      AutomationProperties.Name="朗读语速" Margin="8,0"/>
+            </DockPanel>
+            <WrapPanel Margin="0,8,0,0">
+              <Button Name="ListenSample" Content="试听"/>
+              <Button Name="Quiet" Content="停止朗读" Margin="6,0"/>
+              <Button Name="SaveVoice" Content="保存本机偏好"/>
+            </WrapPanel>
+          </StackPanel>
+        </Expander>
         <ProgressBar Name="Volume" Minimum="0" Maximum="100" Height="4" Margin="0,10,0,0"
                      Foreground="#FF6233" Background="#EDF0F5" BorderThickness="0" Visibility="Collapsed"/>
         <TextBlock Name="Interim" Visibility="Collapsed" Foreground="#5A606C" FontSize="14"
@@ -118,10 +175,19 @@
             <CheckBox Name="LocalOnly" Content="仅本地指令" FontSize="13" VerticalAlignment="Center"
                       ToolTip="使用内置指令，不识别时停止，不调用模型。"/>
             <CheckBox Name="Smart" Content="模型核验" FontSize="13" Margin="16,0,0,0" VerticalAlignment="Center"
-                      ToolTip="允许当前模型额外查看画面，判断风险、页面变化和任务完成情况。需支持图片输入，可能额外计费。"/>
-            <CheckBox Name="Navigation" Content="授权本次标签切换" FontSize="13" Margin="16,0,0,0" VerticalAlignment="Center"
-                      ToolTip="仅对所选窗口内可核验、低风险的标签页免去逐步确认。每次任务结束后重置。"/>
+                      ToolTip="允许核验模型额外查看画面，判断风险、页面变化和任务完成情况。需支持图片输入，可能额外计费。"/>
           </WrapPanel>
+          <DockPanel Name="DecisionModel" Margin="0,8,0,0" Visibility="Collapsed">
+            <TextBlock Text="核验模型" VerticalAlignment="Center" Margin="0,0,8,0"/>
+            <TextBox Name="DecisionProvider" MaxLength="160" Padding="6" AutomationProperties.Name="核验模型"
+                     ToolTip="填写支持图片的 vendor:model，留空沿用规划模型。可能产生额外费用。"/>
+          </DockPanel>
+          <ComboBox Name="Authorization" Margin="0,8,0,0" Padding="7" SelectedIndex="0"
+                    AutomationProperties.Name="本次后台授权">
+            <ComboBoxItem Tag="cautious" Content="谨慎 · 每次输入和滚动都确认"/>
+            <ComboBoxItem Tag="smart" Content="智能 · 允许滚动和低风险标签切换"/>
+            <ComboBoxItem Tag="task" Content="任务授权 · 还允许低风险列表选择和树节点展开收起"/>
+          </ComboBox>
           <ComboBox Name="QuickCommands" Visibility="Collapsed" Margin="0,8,0,0" Padding="7" SelectedIndex="0"
                     AutomationProperties.Name="本地指令示例">
             <ComboBoxItem Content="选择指令填入输入框，核对后再开始" />

@@ -364,11 +364,23 @@ class BackgroundInput:
         if "control" in mods or key in ("left", "right")
     }
 
-    def _edit(self, root, hwnd, keys, replacement):
+    def edit_snapshot(self, ref):
+        import win32gui as gui
+
+        root = self.target.check()
+        hwnd = ref.get("hwnd")
+        self._check_edit(root, hwnd)
+        if hwnd == root or gui.GetWindowRect(hwnd) != tuple(ref["bounds"]):
+            raise RuntimeError("控件已变化")
+        return self._read_edit(root, hwnd), self._selection(root, hwnd)
+
+    def _edit(self, root, hwnd, keys, replacement, *, expected_state=None):
         import win32con as c
 
         original = self._read_edit(root, hwnd)
         start, end = self._selection(root, hwnd)
+        if expected_state is not None and expected_state != (original, (start, end)):
+            raise RuntimeError("选区已变化")
         if replacement is None:
             first, last = edit_range(original, start, end, keys)
         else:

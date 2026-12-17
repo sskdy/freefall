@@ -70,7 +70,7 @@ def project_env(path: Path):
     if vendor not in VENDORS or not model or not selected.isprintable():
         raise ValueError(".env 中的 FREEFALL_PROVIDER 应为 vendor:model")
     allowed = {key for names in DEFAULT_KEY_ENVS.values() for key in names}
-    allowed.update({"FREEFALL_PROVIDER", "FREEFALL_LIVE_PROVIDER"})
+    allowed.update({"FREEFALL_PROVIDER", "FREEFALL_LIVE_PROVIDER", "FREEFALL_DECISION_PROVIDER"})
     for name in DEFAULT_BASE_URLS.keys() | DEFAULT_KEY_ENVS.keys():
         key = f"FREEFALL_{name.upper().replace('-', '_')}_BASE_URL"
         if values.get(key):
@@ -108,6 +108,7 @@ def model_catalog(selected):
         max_windows=MAX_WINDOWS,
         options=list(dict.fromkeys(defaults)),
         selected=selected,
+        decision_provider=os.getenv("FREEFALL_DECISION_PROVIDER", "").strip(),
         live_model=os.getenv("FREEFALL_LIVE_PROVIDER", "").strip(),
     )
 
@@ -172,6 +173,25 @@ def prepare(data):
         raise ValueError("应用共享仅适用于启用控件服务的后台任务，不能同时授权免确认切换或其他应用")
     if smart and (realtime or not (background or live)):
         raise ValueError("模型核验仅用于非实时执行任务")
+    from .desktop_actions import AUTHORIZATION
+    from .audio.winmm import validate_device
+
+    validate_device(data.get("microphone"))
+    authorization = data.get("authorization")
+    if authorization is not None and (
+        not isinstance(authorization, str) or authorization not in AUTHORIZATION or navigation
+        or not background or realtime or app_scope or data.get("uia") is not True
+    ):
+        raise ValueError("任务授权仅适用于本次单窗口后台操作")
+    decision = data.get("decision_provider", "")
+    if decision == "":
+        decision = spec
+    if smart:
+        if not isinstance(decision, str) or not decision.isprintable():
+            raise ValueError("核验模型需要 vendor:model")
+        vendor, name = split_spec(decision)
+        if vendor not in VENDORS or vendor == "fake" or not name:
+            raise ValueError("请选择有效的核验模型")
     scripted = split_spec(spec)[0] == "fake"
     if vision and (scripted or not model):
         raise ValueError("视觉辅助需要实时模型和支持图片的规划模型")
@@ -182,6 +202,8 @@ def prepare(data):
     args.provider, args.text, args.decider = spec.strip(), text.strip(), "local"
     args.guide = guide
     args.local_only, args.smart, args.navigation = local_only, smart, navigation
+    args.authorization = authorization
+    args.decision_provider = decision.strip() if smart else None
     args.application_scope = app_scope
     args.instant = None
     args.window = window
@@ -198,8 +220,7 @@ def prepare(data):
     cfg.confirmations = True
     cfg.risk_check = "mutating"
     if live:
-        # Only the optional navigation policy can grant individual low-risk tab selections.
-        if not navigation:
+        if not navigation and authorization in (None, "cautious"):
             cfg.risk_threshold = 0.0
         cfg.risk_fast_path = False
     cfg.runs_dir = str(Path(cfg.data_dir) / "runs")
@@ -212,6 +233,7 @@ class Desktop:
 
         self.local = local or LocalRequests()
         self.system_actions = None
+        self.decision_config = None
         self.application_capture = None
         self.send = send
         self.pending = None
@@ -457,7 +479,12 @@ class Desktop:
         self.send(event)
 
     async def run(self, data):
+        if isinstance(data, dict) and "write_answer" in data:
+            from .desktop_write import write_answer
+
+            return await write_answer(self, data)
         args, cfg = prepare(data)
+        self.microphone = data.get("microphone")
         if data.get("replay") and (args.live or args.realtime or args.guide):
             raise ValueError("历史任务仅支持预演")
         if (data.get("long_memory") is True or data.get("archive") is True) and (
@@ -503,9 +530,18 @@ class Desktop:
             # future planner prompts via automatic recent-task memory.
             self.journal.memory = False
         if args.smart and not args.instant:
-            cfg.decider = "structured:" + cfg.provider
+            cfg.decider = "structured:" + args.decision_provider
+            if args.decision_provider != cfg.provider:
+                # A manual/vault key is bound to the exact planner, even when the
+                # verifier uses the same vendor. Resolve it from project settings.
+                self.decision_config = load_config(overrides={"provider": args.decision_provider})
         if not args.live_model and not args.instant:
             use_key(cfg, data.get("key"), saved=data.get("saved") is True)
+            if args.smart:
+                from .cli import _vendor_has_key
+
+                if not _vendor_has_key(self.decision_config or cfg, cfg.decider):
+                    raise ValueError("请先配置核验模型的 API Key，未开始控制")
         if self.journal and not args.live_model and not args.instant:
             self.long_hint = await asyncio.to_thread(self.journal.hint, args.window)
         app_disclosure = "共享所选进程的活动窗口及弹窗，包括同一进程内的其他文档。每次仅捕获一个窗口。"
@@ -538,10 +574,13 @@ class Desktop:
             prompt += "每一步都需确认。说话可撤销待确认的操作。"
         if args.application_scope:
             prompt += app_disclosure
-        if args.navigation:
-            prompt += "本次允许直接选择低风险标签页。写入、提交和其他控件操作仍需逐项确认。"
+        if args.navigation or args.authorization in ("smart", "task"):
+            extra = "、选择列表行及展开或收起树节点" if args.authorization == "task" else ""
+            prompt += f"本次仅在该窗口允许滚动、低风险标签切换{extra}。写入、提交仍需逐项确认。"
+        elif args.authorization:
+            prompt += "每次输入和滚动均需单独确认。"
         if args.smart and not args.instant:
-            prompt += "允许使用当前模型核验操作结果和页面变化，可能产生额外调用。"
+            prompt += f"核验模型 {args.decision_provider} 将接收画面与任务上下文，可能额外计费。"
         source = "本地即时指令" if args.instant else args.live_model or cfg.provider
         if args.live and not await self.ask(f"{source} · {prompt}\n{args.text}"):
             self.send({"type": "cancelled"})
@@ -657,6 +696,10 @@ async def session(ui, fd):
     first = await anext(source, None)
     if first is None:
         return 1
+    if isinstance(first, dict) and "voice" in first:
+        from .desktop_voice import voice_session
+
+        return await voice_session(ui, first, source)
     if isinstance(first, dict) and "library" in first:
         from .desktop_library import Library
 

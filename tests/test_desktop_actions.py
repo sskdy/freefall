@@ -190,7 +190,8 @@ def test_real_local_dispatch_waits_for_approval(offline, monkeypatch, approve):
     assert (code == 0) == approve and len(writes) == int(approve)
 
 
-def test_smart_completion_uses_planner_for_independent_check(offline, monkeypatch):
+@pytest.mark.parametrize("decision", ["", "ollama:quick"])
+def test_smart_completion_uses_selected_verifier(offline, monkeypatch, decision):
     from freefall.act.quartz import DryRunBackend
     from freefall.providers.fake import FakeProvider
 
@@ -199,7 +200,13 @@ def test_smart_completion_uses_planner_for_independent_check(offline, monkeypatc
     provider = FakeProvider(script='done "ready"\n')
     verifier = FakeProvider(script='{"answers":[{"name":"step_done","probability":0.98}]}')
     providers = iter([provider, verifier])
-    monkeypatch.setattr("freefall.providers.get_provider", lambda *a: next(providers))
+    requests = []
+
+    def resolve(spec, config):
+        requests.append(spec)
+        return next(providers)
+
+    monkeypatch.setattr("freefall.providers.get_provider", resolve)
     events = []
 
     def event(e):
@@ -208,7 +215,10 @@ def test_smart_completion_uses_planner_for_independent_check(offline, monkeypatc
             ui.receive(dict(id=e["id"], allow=True))
 
     ui = Desktop(event)
-    code = asyncio.run(ui.run(dict(text="verify the page", provider="ollama:vision", live=True, smart=True)))
+    code = asyncio.run(ui.run(dict(text="verify the page", provider="ollama:vision", live=True, smart=True,
+                                   decision_provider=decision)))
+    assert requests == ["ollama:vision", decision or "ollama:vision"]
+    assert any((decision or "ollama:vision") in e["text"] for e in events if e["type"] == "confirm")
     assert code == 0 and events[-1]["status"] == "done"
     assert provider.calls and verifier.calls and verifier.calls[-1]["images"] == 1
 
@@ -365,3 +375,27 @@ def test_background_edit_prefer_unique_native_focus():
         background_plan(intent, {**rows, 5: rows[4]}, 160, 120)
     with pytest.raises(ValueError):
         background_plan(intent, {4: field, 5: dict(enabled=True, focused=True, actions=["type"])}, 160, 120)
+
+
+
+def test_decision_provider_does_not_inherit_planner_vault_key(tmp_path, monkeypatch):
+    import freefall.desktop as desktop
+
+    monkeypatch.setenv("FREEFALL_DATA_DIR", str(tmp_path))
+
+    monkeypatch.setenv("OPENAI_COMPATIBLE_API_KEY", "shared-provider-key")
+    monkeypatch.setenv("FREEFALL_DESKTOP_KEY", "")
+
+    async def run(args, cfg, *, desktop):
+        assert cfg.api_key("openai-compatible") == "planner-only"
+        assert desktop.decision_config.api_key("openai-compatible") == "shared-provider-key"
+        return 0
+
+    def handle(event):
+        if event["type"] == "confirm":
+            ui.receive(dict(id=event["id"], allow=True))
+
+    ui = desktop.Desktop(handle)
+    monkeypatch.setattr(desktop, "_run_async", run)
+    assert asyncio.run(ui.run(dict(text="verify the page", provider="openai-compatible:vision", live=True,
+                                   smart=True, decision_provider="openai-compatible:fast", key="planner-only"))) == 0

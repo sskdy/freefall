@@ -15,7 +15,7 @@ using Forms = System.Windows.Forms;
 
 namespace Freefall
 {
-    sealed class App
+    sealed partial class App
     {
         [DllImport("user32.dll")] static extern bool RegisterHotKey(IntPtr hwnd, int id, uint modifiers, uint key);
         [DllImport("user32.dll")] static extern bool UnregisterHotKey(IntPtr hwnd, int id);
@@ -82,7 +82,8 @@ namespace Freefall
         bool Realtime { get { return IsRealtime(SelectedMode); } }
         string LiveModel { get { return Realtime ? Get<TextBox>("LiveModel").Text.Trim() : ""; } }
         bool Cloud { get { return LiveModel.Length != 0; } }
-        bool Background { get { return SelectedMode == Mode.Background || (Realtime && !Guide && !Drive); } }
+        bool writing;
+        bool Background { get { return writing || SelectedMode == Mode.Background || (Realtime && !Guide && !Drive); } }
         bool Private { get { return shareOne.IsChecked == true; } }
         bool AppScope { get { return Background && SelectedMode != Mode.Workspace && Get<CheckBox>("AppScope").IsChecked == true; } }
         bool LocalOnly { get { return !Realtime && !Guide && Get<CheckBox>("LocalOnly").IsChecked == true; } }
@@ -130,7 +131,31 @@ namespace Freefall
             };
             Btn("ClearInk").Click += delegate { ink.Clear(); };
             ink.VisibilityChanged += visible => Visible("ClearInk", visible);
+            Btn("CopyReply").Click += delegate {
+                try { Clipboard.SetText(Get<TextBox>("ReplyText").Text); Status("已复制回答"); }
+                catch (ExternalException) { Status("剪贴板正忙，请稍后重试"); }
+            };
+            Btn("PolishReply").Click += delegate {
+                string draft = "请润色以下内容，保留原意，只返回润色后的正文。\n" + Get<TextBox>("ReplyText").Text;
+                if (draft.Length > input.MaxLength) { Status("回答过长，请选取需要润色的部分"); return; }
+                SelectedMode = Mode.Guide;
+                input.Text = draft;
+                input.Focus();
+                Status("核对后点击开始指导，届时会共享当前画面");
+            };
+            Btn("WriteReply").Click += async delegate {
+                if (!Private) shareOne.IsChecked = true;
+                if (windows.SelectedItem == null) {
+                    Get<ComboBox>("Windows").BringIntoView();
+                    Status("请先选一个目标窗口，再点插入或改写选区");
+                    return;
+                }
+                await Start(true);
+            };
+            Get<CheckBox>("Smart").Checked += delegate { Refresh(); };
+            Get<CheckBox>("Smart").Unchecked += delegate { Refresh(); };
             Btn("NewChat").Click += delegate {
+                SetReply("");
                 ForgetTurns();
                 ResetRecent();
                 input.Clear();
@@ -150,6 +175,7 @@ namespace Freefall
                 release.Stop();
                 speech.Stop(true);
             };
+            InitVoice();
             Get<CheckBox>("Speak").Unchecked += delegate { Silence(); };
             windows = Get<ComboBox>("Windows");
             partners = Get<ListBox>("Partners");
@@ -161,7 +187,7 @@ namespace Freefall
                 if (worker != null) worker.Send(new { stop_job = true });
             };
             Get<CheckBox>("AppScope").Checked += delegate {
-                Get<CheckBox>("Navigation").IsChecked = false;
+                Get<ComboBox>("Authorization").SelectedIndex = 0;
                 ForgetTurns();
                 Refresh();
             };
@@ -214,7 +240,7 @@ namespace Freefall
             mode.SelectionChanged += delegate {
                 Get<CheckBox>("AppScope").IsChecked = false;
                 partners.UnselectAll();
-                Get<CheckBox>("Navigation").IsChecked = false;
+                Get<ComboBox>("Authorization").SelectedIndex = 0;
                 if (Background) shareOne.IsChecked = true;
                 if (Drive) shareOne.IsChecked = false;
                 Get<CheckBox>("Vision").IsChecked = false;
@@ -260,6 +286,7 @@ namespace Freefall
                 expiry.Stop();
                 release.Stop();
                 speech.Dispose();
+                Silence();
                 if (speaker != null) speaker.Dispose();
             };
             panel.Loaded += Initialize;
@@ -301,6 +328,7 @@ namespace Freefall
                                 Get<TextBlock>("Policy").Text = "本地记录暂时不可用，已关闭长期记忆和历史。";
                         }
                         windowLimit = (int)msg["max_windows"];
+                        Get<TextBox>("DecisionProvider").Text = (string)msg["decision_provider"];
                         Get<TextBox>("LiveModel").Text = (string)msg["live_model"];
                         foreach (string spec in (IEnumerable)msg["options"]) models.Items.Add(spec);
                     });
@@ -315,6 +343,13 @@ namespace Freefall
                 input.Focus();
                 if (smoke) {
                     Smoke.CheckLibrary(new LibraryView(panel, demo, null));
+                    Smoke.CheckVoice();
+                    await LoadDevices();
+                    if (!loadedDevices || CloudVoice || Choice("Microphone") != null)
+                        throw new InvalidOperationException("Voice settings did not initialize");
+                    SetReply("多行回答\n第二行");
+                    if (!Get<UIElement>("ReplyCard").IsVisible || !Get<TextBox>("ReplyText").Text.Contains("第二行"))
+                        throw new InvalidOperationException("Reply actions unavailable");
                     await Start();
                 }
             }
@@ -352,6 +387,7 @@ namespace Freefall
         void Collapse()
         {
             release.Stop();
+            Silence();
             if (speech.Active && worker == null) { speech.Dispose(); Refresh(); Status("听写已取消"); }
             panel.Hide();
         }
@@ -483,12 +519,17 @@ namespace Freefall
             Btn("Start").Content = Realtime ? "启动 Live" : Background ? "后台执行" : Drive ? "请求控制" :
                 Guide ? "开始指导" : Demo ? "试用演示  ↵" : "开始预演  ↵";
             bool editable = !saving && !speech.Active;
+            Get<Expander>("VoiceSettings").IsEnabled = editable && worker == null;
             Visible("ExecutionOptions", !Realtime && !Guide);
             Visible("QuickCommands", LocalOnly);
             Visible("Smart", (Drive || Background) && !LocalOnly && !Demo);
             Visible("AppScope", Background && SelectedMode != Mode.Workspace);
             Get<CheckBox>("AppScope").IsEnabled = editable;
-            Visible("Navigation", Background && !Realtime && !AppScope);
+            Visible("Authorization", Background && !Realtime && !AppScope);
+            Visible("DecisionModel", (Drive || Background) && !Realtime && !LocalOnly && !Demo &&
+                Get<CheckBox>("Smart").IsChecked == true);
+            Btn("PolishReply").IsEnabled = editable && !Demo && !LocalOnly;
+            Btn("WriteReply").IsEnabled = editable && !listing && !Drive && !Realtime && !AppScope && worker == null;
             Get<StackPanel>("ExecutionOptions").IsEnabled = editable;
             memory.IsEnabled = editable && !Demo && !Cloud && !LocalOnly;
             Btn("NewChat").IsEnabled = editable;
@@ -551,6 +592,7 @@ namespace Freefall
 
         void Silence()
         {
+            StopAudio();
             if (speaker != null) speaker.SpeakAsyncCancelAll();
         }
 
@@ -558,15 +600,8 @@ namespace Freefall
         {
             if (Get<CheckBox>("Speak").IsChecked != true || String.IsNullOrWhiteSpace(text)) return;
             if (spokenChars + text.Length > ReplyBudget) return;
-            try {
-                if (speaker == null) speaker = new SpeechSynthesizer();
-                spokenChars += text.Length;
-                speaker.SpeakAsync(text);
-            }
-            catch (Exception e) {
-                Get<CheckBox>("Speak").IsChecked = false;
-                Status("无法启用系统朗读 · " + e.Message);
-            }
+            spokenChars += text.Length;
+            Narrate(text);
         }
 
         async Task Dictate(bool hold = false)
@@ -578,6 +613,7 @@ namespace Freefall
             if (hold) release.Start();
             var voice = new VoiceRequest(hold && !Demo && Get<CheckBox>("AutoSend").IsChecked == true, input.Text);
             Get<ProgressBar>("Volume").Value = 0;
+            ConfigureInput();
             var listening = speech.Listen(voice, text => {
                 input.AppendText(text);
                 input.CaretIndex = input.Text.Length;
@@ -600,9 +636,17 @@ namespace Freefall
             box.ScrollToEnd();
         }
 
-        async Task Start()
+        void SetReply(string text)
         {
-            if (!Btn("Start").IsEnabled || worker != null) return;
+            Get<TextBox>("ReplyText").Text = text;
+            Visible("ReplyCard", !String.IsNullOrWhiteSpace(text));
+        }
+
+        async Task Start(bool writeReply = false)
+        {
+            if (worker != null || !(writeReply ? Btn("WriteReply") : Btn("Start")).IsEnabled) return;
+            writing = writeReply;
+            if (!writing) SetReply("");
             if (smoke && (!Demo || SelectedMode != Mode.Preview)) { Application.Current.Shutdown(3); return; }
             actions.Clear();
             if (automation != null) { automation.Dispose(); automation = null; }
@@ -626,7 +670,9 @@ namespace Freefall
                 var request = new { text = Demo ? "Demo" : input.Text.Trim(), provider = models.Text.Trim(),
                                     application_scope = AppScope, local_only = LocalOnly,
                                     smart = !Realtime && !LocalOnly && (Drive || Background) && Get<CheckBox>("Smart").IsChecked == true,
-                                    navigation = !Realtime && Background && Get<CheckBox>("Navigation").IsChecked == true,
+                                    authorization = Background && !Realtime && !AppScope ?
+                                        (string)((ComboBoxItem)Get<ComboBox>("Authorization").SelectedItem).Tag : null,
+                                    decision_provider = Get<TextBox>("DecisionProvider").Text.Trim(),
                                     memory = Memory && !LocalOnly, history = !LocalOnly && Memory && history != null ? history.Request(mode.SelectedIndex) : null,
                                     @private = Private, window = Private ? shared[0].Tag : null,
                                     partners = shared.Skip(1).Select(i => i.Tag).ToArray(),
@@ -636,9 +682,9 @@ namespace Freefall
                                     archive, long_memory = remember, replay = !Realtime && input.Text == replay,
                                     live_drive = SelectedMode == Mode.LiveDrive,
                                     vision = Cloud && !Demo && Get<CheckBox>("Vision").IsChecked == true,
-                                    realtime = Realtime, live_model = LiveModel };
-                if (request.uia) automation = new AutomationBridge(ink, request.window, Background);
-                if (!Demo && !Realtime) {
+                                    realtime = Realtime, live_model = LiveModel, microphone = Choice("Microphone") };
+                if (writing || request.uia) automation = new AutomationBridge(ink, request.window, Background);
+                if (!writing && !Demo && !Realtime) {
                     const int historyLimit = 10;
                     int existing = recent.Items.IndexOf(request.text);
                     if (existing > 0) recent.Items.RemoveAt(existing);
@@ -646,14 +692,16 @@ namespace Freefall
                     if (recent.Items.Count > historyLimit + 1) recent.Items.RemoveAt(recent.Items.Count - 1);
                     Visible("Recent", true);
                 }
-                secret.Clear();
+                if (!writing) secret.Clear();
                 Visible("Editor", false);
                 Visible("Stop", true);
                 Status("正在启动…");
                 panel.Hide();
                 buddy.Show(home, "正在准备…");
                 buddy.Label("正在分析…", Buddy.State.Thinking);
-                await worker.Submit(request);
+                if (writing)
+                    await worker.Submit(new { write_answer = Get<TextBox>("ReplyText").Text, window = request.window });
+                else await worker.Submit(request);
                 if (stopping) worker.Send(new { stop = true });
                 int code = await worker.Read(Event, AutomationRequest);
                 if (outcome == null) outcome = "任务未完成 · " + (code == 0 ? "没有结果" : "请检查模型和环境");
@@ -688,9 +736,11 @@ namespace Freefall
                 Visible("Consent", false);
                 Visible("Stop", false);
                 Visible("Editor", true);
-                Get<CheckBox>("Navigation").IsChecked = false;
+                Get<ComboBox>("Authorization").SelectedIndex = 0;
                 Get<CheckBox>("AppScope").IsChecked = false;
-                if (Realtime || !Guide) SelectedMode = Realtime && !Demo ? Mode.Guide : Mode.Preview;
+                bool wrote = writing;
+                writing = false;
+                if (!wrote && (Realtime || !Guide)) SelectedMode = Realtime && !Demo ? Mode.Guide : Mode.Preview;
                 Refresh();
                 string result = stopping ? "任务已停止" : speechError ?? outcome;
                 Status(storageWarning == null ? result : result + " · " + storageWarning);
@@ -714,6 +764,7 @@ namespace Freefall
             var session = worker;
             int sequence = session.Sequence;
             Func<bool> active = () => worker == session && session.Sequence == sequence && session.Submitted && !stopping;
+            ConfigureInput();
             await speech.Listen(new VoiceRequest(false, ""), words => {
                 if (!active() || String.IsNullOrWhiteSpace(words)) return;
                 if (speaker != null && speaker.State == SynthesizerState.Speaking) return;
@@ -788,7 +839,7 @@ namespace Freefall
                     buddy.Label("Live · " + text);
                     if ((bool)msg["final"]) {
                         Record(line);
-                        if (user) Silence(); else Speak(text);
+                        if (user) Silence(); else { SetReply(text); Speak(text); }
                     } else Details(String.Join("\n", actions.Concat(new[] { line })));
                     break;
                 case "turn":
@@ -840,7 +891,7 @@ namespace Freefall
                         (Dictionary<string, object>)msg["style"], msg.ContainsKey("anchor") ? (string)msg["anchor"] : null);
                     break;
                 case "action":
-                    if (msg.ContainsKey("reply") && (bool)msg["reply"]) Speak(text);
+                    if (msg.ContainsKey("reply") && (bool)msg["reply"]) { SetReply(text); Speak(text); }
                     var point = msg["point"] as ArrayList;
                     if (point != null) {
                         sawPoint = true;
@@ -879,7 +930,7 @@ namespace Freefall
             if (token == null || worker == null) return;
             int choice = Get<ComboBox>("NewWindow").SelectedIndex;
             if (allow && Get<ComboBox>("NewWindow").IsVisible && choice < 0) {
-                Status("请先选择要加入的窗口");
+                Status("请先选择目标");
                 return;
             }
             string id = token;

@@ -185,6 +185,7 @@ namespace Freefall
             if (root != new Rect(b[0], b[1], b[2], b[3])) return new { error = "window_changed" };
             var keep = new HashSet<string>(((ArrayList)request["keep"]).Cast<string>());
             foreach (var id in targets.Keys.Where(id => !keep.Contains(id)).ToArray()) targets.Remove(id);
+            pendingWrite = null;
             original = root;
             table = (string)request["table"];
             office = OfficePane.Bind(handle, pid);
@@ -301,6 +302,41 @@ namespace Freefall
             return new { error };
         }
 
+        // Retain one local snapshot only. The value never crosses the UIA pipe.
+        sealed class WriteRange
+        {
+            public string Anchor, Original;
+            public int Start, End;
+            public bool Whole;
+        }
+        WriteRange pendingWrite;
+
+        static WriteRange RangeFor(Target target, string id, ValuePattern value)
+        {
+            const int MaxLength = UInt16.MaxValue - 1;
+            var original = value.Current.Value;
+            if (original == null || original.Length > MaxLength) return null;
+            var range = new WriteRange { Anchor = id, Original = original, End = original.Length, Whole = true };
+            object pattern;
+            if (!target.Readable || !target.Node.TryGetCurrentPattern(TextPattern.Pattern, out pattern)) return range;
+            var document = (TextPattern)pattern;
+            if (document.SupportedTextSelection == SupportedTextSelection.None) return range;
+            var selection = document.GetSelection();
+            if (selection.Length != 1) return null;
+            var before = document.DocumentRange;
+            var after = before.Clone();
+            before.MoveEndpointByRange(System.Windows.Automation.Text.TextPatternRangeEndpoint.End, selection[0],
+                System.Windows.Automation.Text.TextPatternRangeEndpoint.Start);
+            after.MoveEndpointByRange(System.Windows.Automation.Text.TextPatternRangeEndpoint.Start, selection[0],
+                System.Windows.Automation.Text.TextPatternRangeEndpoint.End);
+            string prefix = before.GetText(MaxLength + 1), suffix = after.GetText(MaxLength + 1);
+            if (prefix + selection[0].GetText(MaxLength + 1) + suffix != original) return null;
+            range.Start = prefix.Length;
+            range.End = original.Length - suffix.Length;
+            range.Whole = false;
+            return range;
+        }
+
         object Action(Map request, string op, Rect root)
         {
             string id = (string)request["anchor"];
@@ -343,10 +379,27 @@ namespace Freefall
                 if (Current(id, root) == null) return new { error = "stale_target" };
                 return new { ok = true, text = visible.ToString() };
             }
-            if (op == "el_type" && t.Node.TryGetCurrentPattern(ValuePattern.Pattern, out pattern)) {
+            if ((op == "el_type" || op == "prepare_write" || op == "commit_write") &&
+                t.Writable && t.Node.TryGetCurrentPattern(ValuePattern.Pattern, out pattern)) {
                 var value = (ValuePattern)pattern;
                 if (value.Current.IsReadOnly) return new { error = "read_only" };
-                string text = (string)request["text"];
+                string text = null;
+                if (op != "el_type") {
+                    var expected = pendingWrite;
+                    pendingWrite = null;
+                    var range = RangeFor(t, id, value);
+                    if (range == null) return new { error = "unsupported_selection" };
+                    if (op == "prepare_write") {
+                        pendingWrite = range;
+                        return new { effect = range.Whole ? "whole" : range.Start == range.End ? "caret" : "range" };
+                    }
+                    if (expected == null || expected.Anchor != id || expected.Original != range.Original ||
+                        expected.Whole != range.Whole || expected.Start != range.Start || expected.End != range.End ||
+                        t.Node.Current.IsPassword || !Inside(t.Node) || value.Current.Value != range.Original)
+                        return new { error = "stale_target" };
+                    text = range.Original.Substring(0, range.Start) + (string)request["text"] +
+                        range.Original.Substring(range.End);
+                } else text = (string)request["text"];
                 value.SetValue(text);
                 var elapsed = Stopwatch.StartNew();
                 do {

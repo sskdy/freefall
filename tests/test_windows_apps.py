@@ -101,7 +101,9 @@ def test_browser_accessible_page(browser):
             '<input type="password" aria-label="SecretProbe" value="never-share">'
             '<div role="tablist" aria-label="ProbeList"><button role="tab" aria-selected="true">FirstProbe</button>'
             '<button role="tab" aria-selected="false" onclick="this.setAttribute(\'aria-selected\',\'true\')">NextProbe</button></div>'
-            '<div role="textbox" contenteditable="true" aria-label="DraftProbe"></div>',
+            '<div role="textbox" contenteditable="true" aria-label="DraftProbe"></div>'
+            f'<input id="selection" aria-label="SelectionProbe" value="AoldZ" oninput="document.title=\'{title}-\'+this.value">'
+            '<script>const field = document.getElementById("selection");field.focus();field.setSelectionRange(1,4);</script>',
             encoding="utf-8",
         )
         proc = subprocess.Popen([
@@ -129,6 +131,17 @@ def test_browser_accessible_page(browser):
                         break
                     time.sleep(0.4)
                 assert "SecretProbe" not in str(rows) and "never-share" not in str(rows)
+                field = next(r for r in rows if r["title"] == "SelectionProbe")
+                ref = "probe:" + str(field["n"])
+                status = send("prepare_write", anchor=ref)
+                assert status.get("effect") == "range", status
+                assert send("commit_write", anchor=ref, text="改写").get("verified")
+                for _ in range(40):
+                    if gui.GetWindowText(hwnd).startswith(title + "-A改写Z"):
+                        break
+                    time.sleep(0.05)
+                assert gui.GetWindowText(hwnd).startswith(title + "-A改写Z")
+                assert send("commit_write", anchor=ref, text="不能重复").get("error") == "stale_target"
                 tab = next(r for r in rows if r["title"] == "FirstProbe")
                 assert tab.get("selected") is True
                 draft = next(r for r in rows if r["title"] == "DraftProbe")
@@ -136,6 +149,11 @@ def test_browser_accessible_page(browser):
                 key = "probe:" + str(draft["n"])
                 assert send("el_type", anchor=key, text="临时草稿").get("verified")
                 assert "临时草稿" in send("read_text", anchor=key)["text"]
+                prepared = send("prepare_write", anchor=key)
+                assert prepared.get("effect") in {"caret", "range", "whole"}, prepared
+                assert send("el_type", anchor=key, text="已更改").get("verified")
+                assert send("commit_write", anchor=key, text="不应写入").get("error") == "stale_target"
+                assert "已更改" in send("read_text", anchor=key)["text"]
                 from freefall.desktop_actions import relative_tab
 
                 other = next(r for r in rows if r["title"] == "NextProbe")

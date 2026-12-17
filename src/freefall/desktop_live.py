@@ -414,8 +414,27 @@ class Stream:
 
     async def table(self):
         f = self.ring.newest()
-        if f and self.ui.controls:
-            return await self.ui.controls.wait_for(f.seq, f.width, f.height)
+        controls = self.ui.controls
+        if not f or not controls:
+            return None
+        source = getattr(controls, "source", None)
+        if source:
+            from .capture.window_win import FRAME_TIMEOUT
+
+            def matches(frame):
+                return frame.display == source.target.display and (
+                    not getattr(source, "application", False) or frame.meta.get("revision") == source.revision
+                )
+
+            # The capture thread observes placement before PrintWindow finishes.
+            # Never scale the next control tree using pixels from the old window.
+            if not matches(f):
+                previous = f.seq
+                f = await self.ring.wait_for(lambda item: item.seq > previous and matches(item), FRAME_TIMEOUT)
+                if not f:
+                    return None
+        table = await controls.wait_for(f.seq, f.width, f.height)
+        return table if not source or matches(f) else None
 
     async def candidates(self):
         table = await self.table() if not self.busy else None
@@ -457,7 +476,8 @@ class Stream:
             return list(await self.brain.raw(lines))
 
     async def audio(self):
-        async with aclosing(microphone()) as chunks:
+        device = getattr(self.ui, "microphone", None)
+        async with aclosing(microphone(device) if device else microphone()) as chunks:
             async for pcm in chunks:
                 if self.agent.audio_q.full():
                     raise RuntimeError("网络发送过慢，已停止麦克风")

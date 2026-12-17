@@ -13,7 +13,7 @@ from pathlib import Path
 from . import instant
 from .act.mapping import Mapping
 from .brain import Brain, RunResult
-from .commands import Command, parse_line
+from .commands import MUTATING, Command, parse_line
 from .open_links import instant_link, link_error
 from .safety import SafetyGate, Verdict
 
@@ -284,30 +284,50 @@ class DesktopDecider:
             return await self.decider.decide(questions, **kwargs)
 
 
-class DesktopGate(SafetyGate):
-    """A task can grant navigation inside its selected window, never arbitrary input."""
+# Capabilities shared with the UIA adapter. Selection and disclosure are
+# navigation only for these roles. Invoke, toggles and writes never qualify.
+TABS = frozenset({("AXTab", "select")})
+AUTHORIZATION = {
+    "cautious": frozenset(),
+    "smart": TABS,
+    "task": TABS | {("AXRow", "select"), ("AXDisclosureTriangle", "expand")},
+}
 
-    def __init__(self, *args, navigation=False, **kwargs):
+
+class DesktopGate(SafetyGate):
+    """Constrain the shared risk assessment to the user's one-task grant."""
+
+    def __init__(self, *args, navigation=False, authorization=None, **kwargs):
         super().__init__(*args, **kwargs)
-        self.navigation = navigation
+        self.authorization = authorization or ("smart" if navigation else None)
 
     async def assess(self, cmd, frame=None, context="", **kwargs):
         result = await super().assess(cmd, frame, context, **kwargs)
-        if result.action == "deny" or not self.live:
+        if result.action != "allow" or not self.live:
             return result
         if cmd.verb in {"copy", "open", "el_focus"}:
             return Verdict("confirm", "需要明确授权")
-        if self.navigation and self.needs_risk_check(cmd, kwargs.get("held", ())):
-            el = cmd.args.get("element", {})
-            navigation = (
-                cmd.verb == "el_press" and el.get("pattern") == "select" and el.get("role") == "AXTab"
-                and el.get("enabled") is True and el.get("title") and el.get("named") is True
-                and not el.get("dialog") and not el.get("layer")
-                and not self.held and not kwargs.get("held")
-            )
-            if result.action == "allow" and (not navigation or result.backend != getattr(self.decider, "name", None)):
-                return Verdict("confirm", "超出本次窗口导航授权")
-        return result
+        if self.authorization is None:
+            return result
+        if cmd.verb == "scroll" and self.authorization != "cautious" and not self.held and not kwargs.get("held"):
+            return result
+        if cmd.verb not in MUTATING:
+            return result
+        el = cmd.args.get("element", {})
+        if (
+            cmd.verb == "el_press" and (el.get("role"), el.get("pattern")) in AUTHORIZATION[self.authorization]
+            and el.get("enabled") is True and el.get("title") and el.get("named") is True
+            and not el.get("dialog") and not el.get("layer")
+            and not self.held and not kwargs.get("held") and result.risk is not None
+            and result.backend == getattr(self.decider, "name", None)
+        ):
+            return result
+        return Verdict("confirm", "操作需要单独授权")
+
+    def ordered_verdict(self, cmd, verdict):
+        if self.authorization and self.held and cmd.verb in {"el_press", "scroll"} and verdict.action == "allow":
+            return Verdict("confirm", "当前有按键或鼠标按住")
+        return super().ordered_verdict(cmd, verdict)
 
 
 class DesktopBrain(Brain):

@@ -876,3 +876,36 @@ def test_live_modal_uses_new_controls_and_invalidates_old_refs(monkeypatch, tmp_
         ui = Desktop(respond)
         request = dict(WINDOW_LIVE, window=asdict(target), application_scope=True)
         assert asyncio.run(asyncio.wait_for(ui.run(request), 13)) == 0
+
+
+
+@desktop_only
+@pytest.mark.parametrize("decision,expected", [
+    ("approve", "A新🙂Z"), ("deny", "AoldZ"), ("move", "AoldZ"), ("cancel", "AoldZ"),
+])
+def test_answer_write_revalidates_selection(decision, expected):
+    import win32con as c
+    import win32gui as gui
+    from freefall.desktop import Desktop
+
+    with fixture_windows() as (target, cover, edit, button), native_controls(target) as send:
+        gui.SetWindowText(edit, "AoldZ")
+        gui.SendMessage(edit, c.EM_SETSEL, 1, 4)
+        events = []
+
+        def respond(event):
+            events.append(event)
+            if event["type"] == "confirm":
+                picking = "choices" in event
+                if not picking and decision == "move":
+                    gui.SendMessage(edit, c.EM_SETSEL, 0, 1)
+                allow = decision != ("cancel" if picking else "deny")
+                ui.receive(dict(id=event["id"], allow=allow, choice=0))
+            elif event["type"] == "uia":
+                ui.receive(dict(id=event["id"], uia=send(**{k: v for k, v in event.items() if k not in {"type", "id"}})))
+
+        ui = Desktop(respond)
+        result = asyncio.run(ui.run(dict(write_answer="新🙂", window=asdict(target))))
+        assert (result == 0) == (decision == "approve"), events[-1]
+        assert gui.GetWindowText(edit) == expected
+        assert not any(e["type"] == "action" for e in events)

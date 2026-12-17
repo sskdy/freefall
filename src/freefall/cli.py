@@ -755,10 +755,11 @@ async def _run_async(args, cfg: Config, *, desktop=None) -> int:
     else:
         provider = get_provider(cfg.provider, cfg)
     decider_spec = cfg.decider
-    if not _vendor_has_key(cfg, decider_spec):
+    decision_config = getattr(desktop, "decision_config", None) or cfg
+    if not _vendor_has_key(decision_config, decider_spec):
         out(f"decider {decider_spec}: key missing, using offline 'local' decider")
         decider_spec = "local"
-    decider = get_decider(decider_spec, cfg)
+    decider = get_decider(decider_spec, decision_config)
     if desktop and args.smart and not local_request:
         from .desktop_actions import DesktopDecider
 
@@ -847,6 +848,7 @@ async def _run_async(args, cfg: Config, *, desktop=None) -> int:
 
         gate_type = DesktopGate
         gate_options["navigation"] = args.navigation
+        gate_options["authorization"] = getattr(args, "authorization", None)
         executor.system_actions = desktop.system_actions
         executor.current_frame = ring.newest
 
