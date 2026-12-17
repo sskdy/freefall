@@ -1,4 +1,5 @@
 using System;
+using System.Runtime.InteropServices;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Automation;
@@ -29,6 +30,14 @@ sealed class CustomField : TextBox
 
 static class Fixture
 {
+    // Host a real RichEdit in another process. UIA discovery and Win32
+    // message marshalling should see the same target as a desktop task.
+    [DllImport("kernel32.dll", CharSet=CharSet.Unicode)]
+    static extern IntPtr LoadLibrary(string name);
+    [DllImport("user32.dll", CharSet=CharSet.Unicode)]
+    static extern IntPtr CreateWindowEx(int ex, string cls, string text, int style,
+        int x, int y, int width, int height, IntPtr owner, IntPtr menu, IntPtr module, IntPtr param);
+
     [STAThread]
     public static void Main()
     {
@@ -46,7 +55,12 @@ static class Fixture
         button.Click += delegate { window.Title = "Applied"; };
         field.TextChanged += delegate { window.Title = field.Text; };
         window.ContentRendered += delegate {
-            Console.WriteLine(new WindowInteropHelper(window).Handle.ToInt64());
+            IntPtr root = new WindowInteropHelper(window).Handle;
+            if (LoadLibrary("Msftedit.dll") == IntPtr.Zero ||
+                CreateWindowEx(0, "RICHEDIT50W", "Hello 世界", 0x50000000, 14, 130, 210, 28,
+                    root, IntPtr.Zero, IntPtr.Zero, IntPtr.Zero) == IntPtr.Zero)
+                throw new InvalidOperationException("Missing test editor");
+            Console.WriteLine(root.ToInt64());
             Console.Out.Flush();
         };
         new Application().Run(window);

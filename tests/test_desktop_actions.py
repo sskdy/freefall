@@ -352,3 +352,16 @@ def test_background_local_plans_must_resolve_a_single_target(intent, expected):
 def test_local_preview_does_not_depend_on_model_selector(offline):
     ui = Desktop(lambda _: None)
     assert asyncio.run(ui.run(dict(text="next tab", provider="", local_only=True))) == 0
+
+
+def test_background_edit_prefer_unique_native_focus():
+    from freefall.desktop_actions import background_plan
+
+    intent = LocalRequests().match("press ctrl+shift+left", None, 0)
+    field = dict(enabled=True, actions=["focus", "type"])
+    rows = {4: dict(field, focused=True), 5: field, 6: dict(field, enabled=False, focused=True)}
+    assert background_plan(intent, rows, 160, 120)[0] == "focus #4"
+    with pytest.raises(ValueError):
+        background_plan(intent, {**rows, 5: rows[4]}, 160, 120)
+    with pytest.raises(ValueError):
+        background_plan(intent, {4: field, 5: dict(enabled=True, focused=True, actions=["type"])}, 160, 120)

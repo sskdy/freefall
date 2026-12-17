@@ -84,6 +84,8 @@ class Capturer:
             diff=round(score, 2),
             meta={"grab_ms": self.stats["grab_ms"], "encode_ms": self.stats["encode_ms"], "backend": self.backend.name},
         )
+        if getattr(self.backend, "application", False):
+            frame.meta["revision"] = self.backend.revision
         self.ring.push(frame)
         if self.on_frame:
             self.on_frame(frame)

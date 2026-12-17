@@ -817,6 +817,10 @@ async def _run_async(args, cfg: Config, *, desktop=None) -> int:
         call_soon(executor.release_all)
 
     def make_capture(source, geometry, ring=None):
+        def notify_scope(frame):
+            if frame.display == source.target.display:
+                call_soon(desktop.show_application_target, source.target)
+
         return Capturer(
             source, geometry, clock, ring if ring is not None else FrameRing(cfg.ring_size),
             fps=cfg.fps,
@@ -824,6 +828,7 @@ async def _run_async(args, cfg: Config, *, desktop=None) -> int:
             jpeg_quality=cfg.jpeg_quality,
             gate=ChangeGate(cfg.change_threshold, cfg.heartbeat_s),
             on_capture_lost=capture_lost,
+            on_frame=notify_scope if desktop and getattr(source, "application", False) else None,
         )
 
     capturer = make_capture(backend, display, session.ring if session else None)
@@ -913,13 +918,14 @@ async def _run_async(args, cfg: Config, *, desktop=None) -> int:
         brain.hints.append(
             "One Windows window only. Use single left clicks on standard buttons or edit fields. "
             "In a standard Edit you can double click a word or drag to select text within the field. "
-            "Use ctrl+a after targeting an Edit. No system shortcuts, open or cross-window dragging."
+            "For an Edit or RichEdit listing focus use focus #N, then ctrl+a, ctrl+left/right, ctrl+home/end or "
+            "their shift extensions. Plain type replaces only the selection. No global shortcuts or cross-window dragging."
         )
         if controls:
             brain.hints.append(
                 "Prefer press #N for buttons, toggles, selections or expandable items. "
                 "Use type #N for a writable edit. It replaces the entire field. "
-                "focus #N targets a standard Edit locally without switching foreground windows. "
+                "focus #N targets a supported native editor locally without switching foreground windows. "
                 "Never retry a stale element with a guessed pixel click."
             )
 

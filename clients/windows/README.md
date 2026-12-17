@@ -77,13 +77,24 @@ Without a configured default the app starts in offline demo mode. Keep
   Prompts expire after 60 seconds. Both control modes reset to preview after a run.
 - **后台** requires one selected window. UI Automation supports Invoke,
   Toggle, SelectionItem, ExpandCollapse and Value on compatible controls.
-  `type #N` replaces a writable edit's entire value. For a standard Win32
-  Edit, `focus #N` selects a destination within the task without activating
-  the window. Double-click a word or drag inside the same field to select
-  text. Ctrl+A, Ctrl+Home and Ctrl+End use the control's selection API.
-  Right-click requests the target's context menu. A separate top-level
-  popup stays outside the shared window. Global shortcuts and cross-window
-  drags are unavailable. Authorization prompts and apps can take focus.
+  `type #N` replaces a writable edit's entire value. On compatible native
+  Edit and RichEdit fields, `focus #N` targets a field without bringing
+  the window forward. Plain `type "text"` then replaces the selection or
+  inserts at the caret. The client checks the resulting text locally.
+  Ctrl+A, Ctrl+Home/End, Ctrl+Left/Right, their Shift extensions and
+  Shift+Left/Right use selection messages. Double-click and drag selection
+  are limited to plain Edit fields. Right-click requests a context menu.
+  Global shortcuts and cross-window drags are unavailable. Authorization
+  prompts and apps can take focus.
+- **跟随应用窗口和弹窗（同一进程）** is an optional permission for one
+  background task or Live window session. It follows foreground windows
+  in the original process and enabled modal popups of disabled owners.
+  Other documents in that process may become visible to the model.
+  One window is captured at a time. Switching invalidates existing control
+  references. Keep the starting window open and unminimized. Popups hosted
+  in another process need separate sharing. For manually chosen windows
+  use Live workspace mode instead. The two permissions are exclusive.
+  Automatic tab approval is unavailable with application sharing.
 - **Esc twice** stops a running task. The tray menu also has a stop command.
   Input hooks may miss keys while an elevated application has focus.
 - **只共享一个窗口** limits preview, guide, Live or background to the selected
@@ -113,7 +124,8 @@ memory. The optional local task archive can still record the request text.
   scroll for up to 15 seconds in the same capture scope and execution mode.
 - Try `next tab` or `previous tab`. Background mode needs one switchable
   tab group with one selected tab. Direct typing and supported edit keys
-  such as `press ctrl+a` need one writable standard Edit. An incomplete
+  such as `press ctrl+a` prefer the focused native editor. With no visible
+  focus, only a unique writable native editor qualifies. An incomplete
   control list or ambiguous target stops the command.
 - In full-display mode try `open 飞书`, `open Downloads` or
   `open https://example.org`. Review the resolved target before approving.
@@ -187,6 +199,12 @@ to approve one command. Moving the mouse can interrupt input. This mode
 can affect other applications, including the foreground app receiving keys.
 The private window modes never escalate to global control.
 
+Live Drive accepts up to 12 related commands per tool call. Live window
+control accepts up to 12 distinct control references from the same lookup.
+A text read needs its own request. Each batch is validated before the first
+step. Each action still passes through the gate. Refusal, stale references
+or interruption stop the rest and report the number completed.
+
 Choose **Live · 单窗口操作** to let a realtime model request specific actions.
 Select one window, review the microphone and window sharing prompt, then
 authorize background control. The model can request pages of enabled control
@@ -222,11 +240,20 @@ before approving it. One job can visit up to eight stages in selected windows,
 including a return to an earlier window. Each switch and action requires
 separate approval. A declined switch or incomplete stage ends the workflow.
 The planner receives task text, the active window's control table, action
-history and short results from completed stages. It can press controls and
-replace editable values. Each stage starts with fresh planner state. The
+history and short results from completed stages. It can press controls,
+scroll over a uniquely identified element, replace writable fields and use
+selection shortcuts and insertion after targeting a native editor. Each
+stage starts with fresh planner state. The
 realtime model receives the outcome. Ask for status or use **停止委派任务，保留 Live**.
 Live can keep up to 16 pending task notes in the session without executing them.
 Ending Live stops both the workflow and the conversation.
+
+An interrupted workflow retains confirmed stages in the current session.
+Use **从未完成的阶段继续委派** or say “继续委派” and review the remaining
+plan. Completed stages are skipped. If the incomplete stage may already
+have pressed a control or written text, review it manually. Freefall blocks
+replay in that case. A new approved delegation replaces the checkpoint.
+Closing Live discards the checkpoint.
 
 **视觉辅助** is off by default. Enable it only with an image-capable planner.
 It allows the app to send the current screenshot to that planner for visual

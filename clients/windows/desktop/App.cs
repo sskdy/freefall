@@ -84,6 +84,7 @@ namespace Freefall
         bool Cloud { get { return LiveModel.Length != 0; } }
         bool Background { get { return SelectedMode == Mode.Background || (Realtime && !Guide && !Drive); } }
         bool Private { get { return shareOne.IsChecked == true; } }
+        bool AppScope { get { return Background && SelectedMode != Mode.Workspace && Get<CheckBox>("AppScope").IsChecked == true; } }
         bool LocalOnly { get { return !Realtime && !Guide && Get<CheckBox>("LocalOnly").IsChecked == true; } }
         bool Demo { get { return !LocalOnly && models.Text.Trim() == demo; } }
 
@@ -153,9 +154,18 @@ namespace Freefall
             windows = Get<ComboBox>("Windows");
             partners = Get<ListBox>("Partners");
             partners.SelectionChanged += delegate { Refresh(); };
+            Btn("ResumeJob").Click += delegate {
+                if (worker != null) worker.Send(new { resume_job = true });
+            };
             Btn("StopJob").Click += delegate {
                 if (worker != null) worker.Send(new { stop_job = true });
             };
+            Get<CheckBox>("AppScope").Checked += delegate {
+                Get<CheckBox>("Navigation").IsChecked = false;
+                ForgetTurns();
+                Refresh();
+            };
+            Get<CheckBox>("AppScope").Unchecked += delegate { ForgetTurns(); Refresh(); };
             shareOne.Checked += async delegate { ForgetTurns(); await ListWindows(); };
             shareOne.Unchecked += delegate { ForgetTurns(); windows.Items.Clear(); Refresh(); };
             windows.SelectionChanged += delegate {
@@ -202,6 +212,7 @@ namespace Freefall
                 }
             };
             mode.SelectionChanged += delegate {
+                Get<CheckBox>("AppScope").IsChecked = false;
                 partners.UnselectAll();
                 Get<CheckBox>("Navigation").IsChecked = false;
                 if (Background) shareOne.IsChecked = true;
@@ -475,7 +486,9 @@ namespace Freefall
             Visible("ExecutionOptions", !Realtime && !Guide);
             Visible("QuickCommands", LocalOnly);
             Visible("Smart", (Drive || Background) && !LocalOnly && !Demo);
-            Visible("Navigation", Background && !Realtime);
+            Visible("AppScope", Background && SelectedMode != Mode.Workspace);
+            Get<CheckBox>("AppScope").IsEnabled = editable;
+            Visible("Navigation", Background && !Realtime && !AppScope);
             Get<StackPanel>("ExecutionOptions").IsEnabled = editable;
             memory.IsEnabled = editable && !Demo && !Cloud && !LocalOnly;
             Btn("NewChat").IsEnabled = editable;
@@ -493,7 +506,7 @@ namespace Freefall
             shareOne.IsEnabled = !Background && !Drive && editable;
             Visible("Vision", Cloud && !Demo);
             bool workspace = SelectedMode == Mode.Workspace;
-            shareOne.Content = workspace ? "仅共享已选窗口" : "只共享一个窗口";
+            shareOne.Content = AppScope ? "共享所选应用的活动窗口" : workspace ? "仅共享已选窗口" : "只共享一个窗口";
             Visible("Collaboration", workspace);
             var selected = SelectedWindows();
             Get<TextBlock>("PartnerHint").Text = "先选起始窗口，再选择协作窗口，共 2 至 " + windowLimit + " 个";
@@ -507,7 +520,7 @@ namespace Freefall
                 (!workspace || (selected.Length >= 2 && selected.Length <= windowLimit)) &&
                 (Realtime ? Cloud || (Guide && !Demo && !String.IsNullOrWhiteSpace(models.Text)) :
                  Demo || (!String.IsNullOrWhiteSpace(input.Text) && (LocalOnly || !String.IsNullOrWhiteSpace(models.Text))));
-            string scope = Private ? "所选窗口（支持移动和缩放）" : "鼠标所在的整个屏幕";
+            string scope = AppScope ? "所选进程的活动窗口和弹窗" : Private ? "所选窗口（支持移动和缩放）" : "鼠标所在的整个屏幕";
             Get<TextBlock>("Disclosure").Text = LocalOnly ?
                 "仅在本地解析指令并截取" + scope + "。不调用模型。无法识别时停止，实际操作仍需授权。" :
                 Realtime && Background ?
@@ -611,7 +624,7 @@ namespace Freefall
                 shared = SelectedWindows();
                 activeWindow = 0;
                 var request = new { text = Demo ? "Demo" : input.Text.Trim(), provider = models.Text.Trim(),
-                                    local_only = LocalOnly,
+                                    application_scope = AppScope, local_only = LocalOnly,
                                     smart = !Realtime && !LocalOnly && (Drive || Background) && Get<CheckBox>("Smart").IsChecked == true,
                                     navigation = !Realtime && Background && Get<CheckBox>("Navigation").IsChecked == true,
                                     memory = Memory && !LocalOnly, history = !LocalOnly && Memory && history != null ? history.Request(mode.SelectedIndex) : null,
@@ -658,6 +671,7 @@ namespace Freefall
                 if (Realtime) {
                     speech.Dispose();
                     Visible("OnAir", false);
+                    Visible("ResumeJob", false);
                     Visible("StopJob", false);
                     tray.Text = "Freefall";
                 }
@@ -675,6 +689,7 @@ namespace Freefall
                 Visible("Stop", false);
                 Visible("Editor", true);
                 Get<CheckBox>("Navigation").IsChecked = false;
+                Get<CheckBox>("AppScope").IsChecked = false;
                 if (Realtime || !Guide) SelectedMode = Realtime && !Demo ? Mode.Guide : Mode.Preview;
                 Refresh();
                 string result = stopping ? "任务已停止" : speechError ?? outcome;
@@ -730,6 +745,15 @@ namespace Freefall
                     } }).ToArray();
                     Record("已加入窗口 " + shared.Length + " · " + msg["title"]);
                     break;
+                case "app_window":
+                    if (!AppScope) throw new InvalidOperationException();
+                    shared[0] = new ComboBoxItem { Content = msg["title"], Tag = msg["identity"] };
+                    automation.Dispose();
+                    ink.Clear();
+                    automation = new AutomationBridge(ink, shared[0].Tag, true);
+                    Record("当前应用窗口 · " + msg["title"]);
+                    buddy.Label("应用窗口 · " + msg["title"]);
+                    break;
                 case "scope":
                     activeWindow = (int)msg["window"] - 1;
                     automation.Dispose();
@@ -739,6 +763,7 @@ namespace Freefall
                     buddy.Label("Live · 窗口 " + (activeWindow + 1));
                     break;
                 case "job":
+                    Visible("ResumeJob", msg.ContainsKey("resumable") && (bool)msg["resumable"]);
                     Visible("StopJob", (string)msg["state"] == "running");
                     Record(text);
                     buddy.Label(text);

@@ -80,6 +80,9 @@
           <ComboBox Name="Windows" MaxDropDownHeight="210" VerticalContentAlignment="Center"
                     AutomationProperties.Name="仅共享此窗口" TextSearch.TextPath="Content"/>
         </DockPanel>
+        <CheckBox Name="AppScope" Visibility="Collapsed" Margin="0,10,0,0" FontSize="13"
+                  Content="跟随应用窗口和弹窗（同一进程）"
+                  ToolTip="本次允许共享同一进程内的活动窗口，可能包括其他文档。切换后旧控件失效，每步仍需授权。"/>
         <StackPanel Name="Collaboration" Visibility="Collapsed" Margin="0,10,0,0">
           <TextBlock Name="PartnerHint" TextWrapping="Wrap" FontSize="13"/>
           <ListBox Name="Partners" SelectionMode="Multiple" MaxHeight="110" Margin="0,6,0,4"
@@ -141,6 +144,7 @@
       </StackPanel>
       <TextBlock Name="OnAir" Foreground="#B82644" FontWeight="SemiBold" Margin="0,12,0,0"
                  Text="● Live · 麦克风和屏幕共享中" Visibility="Collapsed"/>
+      <Button Name="ResumeJob" Visibility="Collapsed" Margin="0,8,0,0" Content="从未完成的阶段继续委派"/>
       <Button Name="StopJob" Visibility="Collapsed" Margin="0,8,0,0" Content="停止委派任务，保留 Live"/>
       <StackPanel Name="Consent" Visibility="Collapsed" Margin="0,15,0,0">
         <TextBlock FontSize="16" FontWeight="SemiBold" Text="允许这项操作吗？"/>

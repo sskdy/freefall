@@ -46,9 +46,11 @@ def background_plan(intent, elements, width, height):
         return [f"press #{index}"]
     if len(keys) > 1 and keys not in BackgroundInput.selection_keys:
         raise ValueError("该组合键仅支持前台控制")
-    edits = [n for n, el in elements.items() if el.get("enabled") is True and "focus" in el.get("actions", ())]
+    enabled = [(n, el) for n, el in elements.items() if el.get("enabled") is True]
+    focused = [(n, el) for n, el in enabled if el.get("focused") is True]
+    edits = [n for n, el in (focused or enabled) if "focus" in el.get("actions", ())]
     if len(edits) != 1:
-        raise ValueError("需要唯一可用的普通 Windows 文本框，请明确指定目标")
+        raise ValueError("需要唯一可用的 Windows 文本框或富文本框，请明确指定目标")
     return [f"focus #{edits[0]}", *instant.plan(intent, width, height)]
 
 

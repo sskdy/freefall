@@ -65,6 +65,7 @@ namespace Freefall
             cache.Add(AutomationElement.IsEnabledProperty);
             cache.Add(AutomationElement.IsContentElementProperty);
             cache.Add(AutomationElement.IsKeyboardFocusableProperty);
+            cache.Add(AutomationElement.HasKeyboardFocusProperty);
             cache.Add(SelectionItemPattern.IsSelectedProperty);
             cache.Add(AutomationElement.IsTextPatternAvailableProperty);
             foreach (var pair in pressPatterns) cache.Add(pair.Key);
@@ -115,6 +116,12 @@ namespace Freefall
             handle = h;
             pid = owner;
             return new Rect(r.Left, r.Top, r.Right-r.Left, r.Bottom-r.Top);
+        }
+
+        static bool NativeEditor(string name)
+        {
+            return String.Equals(name, "Edit", StringComparison.OrdinalIgnoreCase) ||
+                (name != null && name.StartsWith("RichEdit", StringComparison.OrdinalIgnoreCase));
         }
 
         Target Inspect(AutomationElement node, Rect root)
@@ -184,9 +191,9 @@ namespace Freefall
             selection = null;
             // Carry the nearest labelled control through layout-only nodes.
             // Many providers expose its caption again as a nested Text node.
-            var nodes = new Queue<Tuple<AutomationElement, Target>>();
+            var nodes = new LinkedList<Tuple<AutomationElement, Target>>();
             var rows = new List<object>();
-            nodes.Enqueue(Tuple.Create(AutomationElement.FromHandle(handle), (Target)null));
+            nodes.AddLast(Tuple.Create(AutomationElement.FromHandle(handle), (Target)null));
             int limit = (int)request["limit"], visited = 0;
             NativeRect r;
             if (office != null && office.Edit != null && limit > 0 && GetWindowRect(office.Pane, out r)) {
@@ -208,7 +215,8 @@ namespace Freefall
             int bytes = Encoding.UTF8.GetByteCount(json.Serialize(rows));
             while (nodes.Count > 0 && rows.Count < limit && visited < limit * 4 && clock.ElapsedMilliseconds < 1200) {
                 container++;
-                var entry = nodes.Dequeue();
+                var entry = nodes.First.Value;
+                nodes.RemoveFirst();
                 var parent = entry.Item1;
                 var owner = entry.Item2;
                 // Web views can replace an entire subtree while it is being enumerated.
@@ -228,7 +236,11 @@ namespace Freefall
                             t.Layer = t.Kind == ControlType.Window ? "dialog" : t.Kind == ControlType.Menu ? "menu" :
                                 owner == null ? null : owner.Layer;
                         }
-                        nodes.Enqueue(Tuple.Create(node, t != null && (t.Name.Length > 0 || t.Layer != null) ? t : owner));
+                        var next = Tuple.Create(node, t != null && (t.Name.Length > 0 || t.Layer != null) ? t : owner);
+                        // Traverse transient UI ahead of ordinary layout containers, preserving sibling order.
+                        if (t != null && (t.Kind == ControlType.Window || t.Kind == ControlType.Menu))
+                            nodes.AddFirst(next);
+                        else nodes.AddLast(next);
                         if (t == null) continue;
                         if (t.Kind == ControlType.Text && t.Press == null && !t.Writable && owner != null &&
                             owner.Name == t.Name && owner.Box.Contains(t.Box)) continue;
@@ -237,7 +249,7 @@ namespace Freefall
                         if (t.Press != null) actions.Add("press");
                         if (t.Writable) actions.Add("type");
                         if (t.Writable && t.Kind == ControlType.Edit && info.NativeWindowHandle != 0 &&
-                            String.Equals(info.ClassName, "Edit", StringComparison.OrdinalIgnoreCase))
+                            NativeEditor(info.ClassName))
                             actions.Add("focus");
                         string pattern = t.Press == SelectionItemPattern.Pattern ? "select" :
                             t.Press == ExpandCollapsePattern.Pattern ? "expand" :
@@ -245,7 +257,7 @@ namespace Freefall
                         string label = String.IsNullOrWhiteSpace(t.Name) ? t.Id : t.Name;
                         string role = office != null && office.IsSheet && t.Kind == ControlType.DataItem && t.Writable ? "AXCell" : t.Role;
                         var row = new { n, role, actions, selected = t.Selected, readable = t.Readable,
-                            container, pattern, named = !String.IsNullOrWhiteSpace(t.Name), layer = t.Layer,
+                            container, pattern, focused = info.HasKeyboardFocus, named = !String.IsNullOrWhiteSpace(t.Name), layer = t.Layer,
                             dialog = t.Dialog == null ? null : t.Dialog.Substring(0, Math.Min(96, t.Dialog.Length)),
                             ancestor = owner == null ? "" : owner.Name.Substring(0, Math.Min(96, owner.Name.Length)),
                             title = label.Substring(0, Math.Min(96, label.Length)),
@@ -317,7 +329,7 @@ namespace Freefall
                 ((op == "el_press" && (t.Kind == ControlType.Button || t.Kind == ControlType.CheckBox)
                     && String.Equals(info.ClassName, "Button", StringComparison.OrdinalIgnoreCase)) ||
                  ((op == "el_type" || op == "el_focus") && t.Writable && t.Kind == ControlType.Edit
-                    && String.Equals(info.ClassName, "Edit", StringComparison.OrdinalIgnoreCase))))
+                    && NativeEditor(info.ClassName))))
                 return new { hwnd = info.NativeWindowHandle,
                     bounds = new[] { t.Box.Left, t.Box.Top, t.Box.Right, t.Box.Bottom } };
             object pattern;

@@ -6,6 +6,7 @@ Only the picker returns captions. They never enter a model request.
 from __future__ import annotations
 
 import os
+import re
 from dataclasses import asdict, dataclass, fields
 
 from .act.keys import MODIFIERS
@@ -127,14 +128,87 @@ def choices():
     return windows
 
 
+def same_application(root, other):
+    return (root.pid, root.started) == (other.pid, other.started)
+
+
+def application_target(root, previous):
+    """Follow a foreground sibling or a modal owned by the current window.
+    Never traverse other applications or silently replace a closed root.
+    """
+    import pywintypes
+    import win32con as c
+    import win32gui as gui
+    import win32process
+
+    root = root.refreshed()
+
+    def candidate(hwnd):
+        try:
+            if hwnd and win32process.GetWindowThreadProcessId(hwnd)[1] == root.identity.pid:
+                other = identity(hwnd)
+                if same_application(root.identity, other):
+                    return WindowTarget(other, window_bounds(hwnd))
+        except (pywintypes.error, RuntimeError, OSError):
+            pass
+        return None
+
+    current = candidate(gui.GetForegroundWindow())
+    if not current:
+        current = candidate(previous.identity.hwnd) or root
+    # GW_ENABLEDPOPUP returns the enabled popup for a disabled owner.
+    # It can be an external process, which is never part of this scope.
+    if not gui.IsWindowEnabled(current.identity.hwnd):
+        popup = candidate(gui.GetWindow(current.identity.hwnd, c.GW_ENABLEDPOPUP))
+        if popup and gui.IsWindowEnabled(popup.identity.hwnd):
+            return popup
+    return current
+
+
 def related(root, selected, options):
     """Only offer sibling top-level windows of the same process instance."""
     known = {item.hwnd for item in selected}
     for item in options:
         other = WindowId.parse(item["window"])
-        if other.hwnd not in known and (other.pid, other.started) == (root.pid, root.started):
+        if other.hwnd not in known and same_application(root, other):
             known.add(other.hwnd)
             yield item
+
+
+def native_edit(name):
+    # Windows registers Edit and versioned RichEdit classes (e.g. RICHEDIT50W).
+    return name.casefold() == "edit" or name.casefold().startswith("richedit")
+
+
+def text_offset(text, units):
+    """Translate a Windows UTF-16 position to a Python code-point offset."""
+    raw = text.encode("utf-16-le")
+    if not 0 <= units <= len(raw) // 2:
+        raise ValueError("选区已变化")
+    return len(raw[:units * 2].decode("utf-16-le"))
+
+
+def edit_range(text, start, end, keys):
+    """Selection motion, with the far edge as anchor for shift extensions."""
+    a, b = text_offset(text, start), text_offset(text, end)
+    extend = "shift" in keys
+    if "a" in keys:
+        return 0, len(text.encode("utf-16-le")) // 2
+    forward = "right" in keys or "end" in keys
+    pos = b if forward else a
+    if "home" in keys or "end" in keys:
+        pos = len(text) if forward else 0
+    elif "control" in keys:
+        # Walk a single bounded string, counting Unicode characters before converting back.
+        starts = (m.start() for m in re.finditer(r"\w+|[^\w\s]+", text))
+        if forward:
+            pos = next((x for x in starts if x > pos), len(text))
+        else:
+            pos = max((x for x in starts if x < pos), default=0)
+    else:
+        pos = max(0, min(len(text), pos + (1 if forward else -1)))
+    edge = len(text[:pos].encode("utf-16-le")) // 2
+    return ((start if forward else end) if extend else edge), edge
 
 
 class BackgroundInput:
@@ -150,6 +224,10 @@ class BackgroundInput:
         if self.source is None:
             return
         current = self.source.target
+        if getattr(self.source, "application", False):
+            self.source.validate_scope(current)
+            if not frame or current.display != frame.display or frame.meta.get("revision") != self.source.revision:
+                raise RuntimeError("stale_target")
         if not frame or current.display != frame.display:
             raise RuntimeError("窗口已移动，请重新定位")
         current.check()
@@ -203,7 +281,9 @@ class BackgroundInput:
 
         self._check_child(root, hwnd)
         protected = gui.GetWindowLong(hwnd, c.GWL_STYLE) & (c.ES_PASSWORD | c.ES_READONLY)
-        if gui.GetClassName(hwnd).lower() != "edit" or protected:
+        if not native_edit(gui.GetClassName(hwnd)) or protected or gui.SendMessageTimeout(
+            hwnd, c.EM_GETPASSWORDCHAR, 0, 0, c.SMTO_ABORTIFHUNG, CONTROL_TIMEOUT_MS
+        )[1]:
             raise RuntimeError("后台输入需要可编辑的普通 Windows 文本框")
 
     def apply_control(self, cmd, hwnd, bounds):
@@ -262,35 +342,63 @@ class BackgroundInput:
         return buffer.value
 
     def _select(self, root, hwnd, start, end):
-        import win32api
         import win32con as c
 
         self._edit_message(root, hwnd, c.EM_SETSEL, start, end)
-        result = self._edit_message(root, hwnd, c.EM_GETSEL)
-        if (win32api.LOWORD(result), win32api.HIWORD(result)) != (min(start, end), max(start, end)):
+        if self._selection(root, hwnd) != (min(start, end), max(start, end)):
             raise RuntimeError("无法核验选区")
         self.selected = hwnd
 
-    # These are the exact chords implemented with EM_SETSEL, without
-    # ever synthesizing a system-wide modifier.
-    selection_keys = {frozenset(("control", key)): key for key in ("a", "home", "end")}
+    def _selection(self, root, hwnd):
+        import win32api
+        import win32con as c
+
+        packed = self._edit_message(root, hwnd, c.EM_GETSEL)
+        return win32api.LOWORD(packed), win32api.HIWORD(packed)
+
+    # These exact editing commands have native equivalents. No global modifier keys.
+    selection_keys = {frozenset(("control", "a"))} | {
+        frozenset((*mods, key))
+        for mods in (("control",), ("control", "shift"), ("shift",))
+        for key in ("home", "end", "left", "right")
+        if "control" in mods or key in ("left", "right")
+    }
+
+    def _edit(self, root, hwnd, keys, replacement):
+        import win32con as c
+
+        original = self._read_edit(root, hwnd)
+        start, end = self._selection(root, hwnd)
+        if replacement is None:
+            first, last = edit_range(original, start, end, keys)
+        else:
+            expected = original[:text_offset(original, start)] + replacement + original[text_offset(original, end):]
+            if len(expected.encode("utf-16-le")) // 2 > self.MAX_EDIT:
+                raise RuntimeError("插入后文本超出可核验的范围")
+        if self._read_edit(root, hwnd) != original or self._selection(root, hwnd) != (start, end):
+            raise RuntimeError("选区已变化")
+        if replacement is None:
+            self._select(root, hwnd, first, last)
+        else:
+            # EM_REPLACESEL preserves formatting outside the selection and supports Undo.
+            self._edit_message(root, hwnd, c.EM_REPLACESEL, 1, replacement)
+            if self._read_edit(root, hwnd) != expected:
+                raise RuntimeError("未能核验插入结果，已停止")
 
     def special(self, cmd, mapping):
         """Handle a complete gesture atomically without posting modifier or mouse-down messages."""
         keys = frozenset(cmd.args.get("keys", ()))
-        shortcut = self.selection_keys.get(keys) if cmd.verb == "press" else None
+        shortcut = cmd.verb == "press" and keys in self.selection_keys
         context = cmd.verb == "click" and cmd.args.get("button") == "right"
-        if not shortcut and not context and cmd.verb not in ("double", "drag"):
+        if not shortcut and not context and cmd.verb not in ("double", "drag", "type"):
             return False
         import win32api
         import win32con as c
         import win32gui as gui
 
         root = self.target.check()
-        if shortcut:
-            hwnd = self.selected
-            size = self._length(root, hwnd)
-            self._select(root, hwnd, size if shortcut == "end" else 0, 0 if shortcut == "home" else size)
+        if shortcut or cmd.verb == "type":
+            self._edit(root, self.selected, keys, cmd.args.get("text"))
             return True
 
         def locate(suffix):
@@ -299,6 +407,9 @@ class BackgroundInput:
             return hwnd, local, point
 
         def offset(hwnd, local):
+            # RichEdit's EM_CHARFROMPOS takes a POINTL pointer, not a packed coordinate.
+            if gui.GetClassName(hwnd).lower() != "edit":
+                raise RuntimeError("请用选区快捷键操作富文本框")
             value = self._edit_message(root, hwnd, c.EM_CHARFROMPOS, 0, win32api.MAKELONG(*local))
             return win32api.LOWORD(value)
 
@@ -316,7 +427,6 @@ class BackgroundInput:
             self.selected = None
             gui.PostMessage(hwnd, c.WM_CONTEXTMENU, hwnd, win32api.MAKELONG(*point))
             return True
-        import re
 
         text = self._read_edit(root, hwnd)
         position = offset(hwnd, local)
@@ -385,6 +495,7 @@ class BackgroundInput:
                 # control contracts with explicit, non-pointer semantics.
                 control = gui.GetClassName(hwnd).lower()
                 if control == "edit":
+                    self._check_edit(root, hwnd)
                     _, pos = gui.SendMessageTimeout(
                         hwnd, c.EM_CHARFROMPOS, 0, win32api.MAKELONG(*local), c.SMTO_ABORTIFHUNG, CONTROL_TIMEOUT_MS
                     )

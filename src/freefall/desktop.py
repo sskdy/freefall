@@ -165,6 +165,11 @@ def prepare(data):
         raise ValueError("无效的桌面执行设置")
     if (local_only and (guide or realtime or smart)) or (navigation and (not background or realtime)):
         raise ValueError("该模式不支持所选授权范围")
+    app_scope = data.get("application_scope", False)
+    if type(app_scope) is not bool or app_scope and (
+        not background or partners or navigation or data.get("uia") is not True
+    ):
+        raise ValueError("应用共享仅适用于启用控件服务的后台任务，不能同时授权免确认切换或其他应用")
     if smart and (realtime or not (background or live)):
         raise ValueError("模型核验仅用于非实时执行任务")
     scripted = split_spec(spec)[0] == "fake"
@@ -177,6 +182,7 @@ def prepare(data):
     args.provider, args.text, args.decider = spec.strip(), text.strip(), "local"
     args.guide = guide
     args.local_only, args.smart, args.navigation = local_only, smart, navigation
+    args.application_scope = app_scope
     args.instant = None
     args.window = window
     args.partners = partners
@@ -206,6 +212,7 @@ class Desktop:
 
         self.local = local or LocalRequests()
         self.system_actions = None
+        self.application_capture = None
         self.send = send
         self.pending = None
         self.choice_count = 0
@@ -217,12 +224,22 @@ class Desktop:
         self.long_hint = ""
         self.controls = self.query = None
         self.active_window = 1
-        self.cancel_job = None
+        self.cancel_job = self.resume_job = None
         self.session = None
         self.targets = []
         self.speech = asyncio.Queue(maxsize=1)
 
     async def automation(self, **request):
+        capture = self.application_capture
+        if capture:
+            target = capture.target
+            if self.controls.display != target.display or self.controls.revision != capture.revision:
+                return {"error": "window_changed" if request["op"] == "read" else "stale_target"}
+            try:
+                capture.validate_scope(target)
+            except RuntimeError:
+                return {"error": "window_changed" if request["op"] == "read" else "stale_target"}
+            self.show_application_target(target)
         token = secrets.token_hex(16)
         answer = asyncio.get_running_loop().create_future()
         if self.query:
@@ -272,6 +289,9 @@ class Desktop:
     def receive(self, message):
         if not isinstance(message, dict) or message.get("stop") is True:
             self.stop()
+        elif message.get("resume_job") is True:
+            if self.resume_job and not self.pending:
+                self.resume_job()
         elif message.get("stop_job") is True:
             if self.cancel_job:
                 self.cancel_job()
@@ -488,12 +508,13 @@ class Desktop:
             use_key(cfg, data.get("key"), saved=data.get("saved") is True)
         if self.journal and not args.live_model and not args.instant:
             self.long_hint = await asyncio.to_thread(self.journal.hint, args.window)
+        app_disclosure = "共享所选进程的活动窗口及弹窗，包括同一进程内的其他文档。每次仅捕获一个窗口。"
         if args.realtime:
             from .audio.stt import voice_stays_local
 
             if args.live_model and voice_stays_local(cfg):
                 raise ValueError("当前语音隐私设置禁止向云端发送麦克风音频")
-            scope = "所选窗口" if args.window else "整个屏幕"
+            scope = app_disclosure if args.application_scope else "所选窗口" if args.window else "整个屏幕"
             sharing = "持续发送麦克风原声和变化的画面" if args.live_model else "持续本地听写，每次识别完成发送文字与当前画面"
             mode = "单窗口操作" if args.background else "全局控制" if args.live else "指导"
             if args.partners:
@@ -515,6 +536,8 @@ class Desktop:
             if args.background:
                 prompt += "仅限控件操作和窗口内滚动。"
             prompt += "每一步都需确认。说话可撤销待确认的操作。"
+        if args.application_scope:
+            prompt += app_disclosure
         if args.navigation:
             prompt += "本次允许直接选择低风险标签页。写入、提交和其他控件操作仍需逐项确认。"
         if args.smart and not args.instant:
@@ -542,10 +565,23 @@ class Desktop:
         finally:
             await self.session.close()
 
+    def show_application_target(self, target):
+        from dataclasses import asdict
+        import win32gui
+
+        if self.query or not self.application_capture or target != self.application_capture.target:
+            return
+        if self.shown_target == target.identity:
+            return
+        self.shown_target = target.identity
+        title = win32gui.GetWindowText(target.identity.hwnd)[:160]
+        self.send(dict(type="app_window", identity=asdict(target.identity),
+                       title=f"{title} · {target.identity.hwnd}"))
+
     async def discover(self):
         from .window_session import bind, choices, related
 
-        if not self.targets or len(self.targets) >= MAX_WINDOWS:
+        if self.application_capture or not self.targets or len(self.targets) >= MAX_WINDOWS:
             return False
         current = self.targets[self.active_window - 1]
         selected = [t.identity for t in self.targets]
@@ -571,7 +607,11 @@ class Desktop:
         from .window_session import bind
 
         self.targets = args.targets = [bind(item) for item in [args.window, *args.partners]]
-        args.capture = WindowCapture(args.targets[0])
+        if args.application_scope:
+            self.shown_target = args.window
+            args.capture = self.application_capture = WindowCapture(args.targets[0], application=True)
+        else:
+            args.capture = WindowCapture(args.targets[0])
         try:
             if data.get("uia") is True:
                 from .desktop_automation import Controls
@@ -580,6 +620,7 @@ class Desktop:
             return await _run_async(args, cfg, desktop=self)
         finally:
             args.capture.close()
+            self.application_capture = None
 
 
 async def messages(fd):

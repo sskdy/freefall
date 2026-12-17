@@ -28,7 +28,9 @@ On Windows, the [desktop preview in this checkout](clients/windows/README.md#des
 adds a tray app, push-to-talk dictation, local spoken replies, a floating
 pointer, Live voice guidance, optional follow-up questions, private window
 capture and consent-based background control. Live can delegate ordered tasks
-across approved windows. Private capture follows window moves and resizes.
+across approved windows and resume safely interrupted stages within the session.
+Private capture follows window moves and resizes. Optional application
+sharing follows active windows and modal dialogs in the same process.
 A separate Live Drive mode supports confirmed mouse and keyboard input.
 UI Automation lets annotations follow controls as they move. The desktop
 client also supports Office selection editing, web and Feishu controls,

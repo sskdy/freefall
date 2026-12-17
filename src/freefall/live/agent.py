@@ -53,6 +53,7 @@ Tools:
 
 If a tool fails, fix it or tell the user in a few words. If the user corrects you, follow the correction. Spelled letters ("J E V") mean that exact word."""
 
+MAX_ACT_LINES = 12  # Per live tool invocation, including desktop clients.
 TOOLS = [
     ToolSpec(
         "act",
@@ -601,7 +602,7 @@ class LiveAgent:
                         "done": done,
                         "error": "busy: another action is running (task stop to cancel it)",
                     }
-                for line in lines[:12]:
+                for line in lines[:MAX_ACT_LINES]:
                     resolved, err = await self._resolve_line(line.strip())
                     if err:
                         return {"ok": False, "done": done, "error": err}

@@ -14,6 +14,7 @@ TABLE_TTL_S = 1.0  # The control tree can change without a new screenshot.
 class Controls(ElementStore):
     def __init__(self, rpc, display, source=None):
         self.source = source
+        self.revision = getattr(source, "revision", 0)
         super().__init__()
         self.rpc = rpc
         self.apply_native = None
@@ -22,7 +23,7 @@ class Controls(ElementStore):
         self.lock = asyncio.Lock()
 
     def for_frame(self, width, height):
-        if self.source and self.display != self.source.target.display:
+        if self.source and (self.display != self.source.target.display or self.revision != getattr(self.source, "revision", 0)):
             self.clear()
         return super().for_frame(width, height)
 
@@ -33,6 +34,7 @@ class Controls(ElementStore):
                 return current
             if self.source:
                 self.display = self.source.target.display
+                self.revision = getattr(self.source, "revision", 0)
             d = self.display
             first = self.latest is None
             started = time.monotonic()
@@ -50,7 +52,7 @@ class Controls(ElementStore):
                 if not first or attempt or remaining <= 0:
                     break
                 await asyncio.sleep(remaining)
-            if self.source and self.source.target.display != d:
+            if self.source and (self.source.target.display != d or self.revision != getattr(self.source, "revision", 0)):
                 return None
             sx, sy = width / self.display.width_pt, height / self.display.height_pt
             rows = []
@@ -67,7 +69,7 @@ class Controls(ElementStore):
                 el = table.get(row["n"])
                 if el is None:
                     continue
-                for attr in ("selected", "readable", "enabled", "named"):
+                for attr in ("selected", "readable", "enabled", "named", "focused"):
                     if type(row.get(attr)) is bool:
                         el[attr] = row[attr]
                 if row.get("edit") in ("cells", "word", "slide"):
@@ -83,7 +85,7 @@ class Controls(ElementStore):
 
     def anchor(self, cmd):
         table, args = self.latest, cmd.args
-        if table is None or (self.source and self.source.target.display != self.display):
+        if table is None or self.for_frame(table.width, table.height) is not table:
             return None
         if "el" in args:
             if args["table"] == table.table and table.get(args["el"]) == args["element"]:
@@ -94,10 +96,17 @@ class Controls(ElementStore):
         if cmd.verb not in draw.ELEMENT_SHAPES or "x" not in args:
             return None
         x, y = args["x"] + args.get("w", 0) / 2, args["y"] + args.get("h", 0) / 2
+        return self.hit_anchor(table, x, y)
+
+    @staticmethod
+    def hit_anchor(table, x, y, *, enabled=False):
+        if not table:
+            return None
         hits = sorted(
             (e["w"] * e["h"], n)
             for n, e in table.elements.items()
-            if not e.get("edit") and e["x"] <= x < e["x"] + e["w"] and e["y"] <= y < e["y"] + e["h"]
+            if not e.get("edit") and (not enabled or e.get("enabled", True))
+            and e["x"] <= x < e["x"] + e["w"] and e["y"] <= y < e["y"] + e["h"]
         )
         if not hits or (len(hits) > 1 and hits[0][0] == hits[1][0]):
             return None

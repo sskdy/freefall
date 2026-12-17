@@ -378,6 +378,7 @@ def test_live_workspace(offline_live, monkeypatch, scenario):
     from freefall.types import DisplayGeometry
 
     primary = WINDOW_LIVE["window"]["hwnd"]
+    scenario_resumed = asyncio.Event()
     opened, actions, prompts, notices = [], [], [], []
     backend = InteractiveBackend()
     planner = FakeProvider(
@@ -422,7 +423,7 @@ def test_live_workspace(offline_live, monkeypatch, scenario):
         if event["type"] == "confirm":
             prompts.append(event)
             allowed = not (scenario == "reject" and len(prompts) > 2 or scenario == "deny" and event["action"]
-                           or scenario == "cancel_route" and event.get("window") == 1)
+                           or scenario == "cancel_route" and event.get("window") == 1 and not scenario_resumed.is_set())
             ui.receive(dict(id=event["id"], allow=allowed))
         elif event["type"] == "uia":
             if event["op"] == "read":
@@ -464,6 +465,15 @@ def test_live_workspace(offline_live, monkeypatch, scenario):
                 second = (await call("find"))["controls"][0]
                 assert (await call("act", ref=second["ref"], operation="press"))["ok"]
                 assert actions == [(2, "el_press")]
+                rows = (await call("find"))["controls"]
+                batch = [dict(ref=rows[0]["ref"], operation="press"),
+                         dict(ref=rows[1]["ref"], operation="type", text="hello")]
+                for bad in ([], batch * 7, [batch[0], batch[0]], batch + [dict(ref="stale", operation="press")]):
+                    assert not (await call("act", steps=bad))["ok"]
+                assert actions == [(2, "el_press")]
+                assert (await call("act", steps=batch))["completed"] == 2
+                assert actions[1:] == [(2, "el_press"), (2, "el_type")]
+                assert not (await call("act", steps=batch))["ok"]
                 assert (await call("task", op="switch", window=1))["ok"]
                 assert ui.active_window == 1
             else:
@@ -496,6 +506,18 @@ def test_live_workspace(offline_live, monkeypatch, scenario):
                 elif scenario == "cancel_route":
                     assert actions == [(2, "el_press")] and ui.active_window == 2
                     assert len(planner.calls) == 1 and status["state"] != "done"
+                    assert status["resumable"] and status["completed"] == 1
+                    assert not (await call("task", op="resume"))["ok"]
+                    assert actions == [(2, "el_press")]
+                    scenario_resumed.set()
+                    count = len(notices)
+                    ui.receive({"resume_job": True})
+                    ui.receive({"resume_job": True})
+                    while len(notices) == count or notices[-1] == "running":
+                        await asyncio.sleep(0.01)
+                    assert actions == [(2, "el_press"), (1, "el_type")]
+                    assert (await call("task", op="status"))["state"] == "done"
+                    assert not (await call("task", op="resume"))["ok"]
                 elif scenario in {"delegate", "vision"}:
                     assert actions == [(2, "el_press"), (2, "el_type")]
                     assert sum(e["action"] for e in prompts) == 2
@@ -505,6 +527,9 @@ def test_live_workspace(offline_live, monkeypatch, scenario):
                     assert "readback_verified" in planner.calls[1]["messages"][-1].content
                     assert "Screenshot:" not in planner.calls[0]["messages"][-1].content
                     assert (status["state"] == "done") == (scenario == "verify")
+                    if scenario == "repeat":
+                        assert status["needs_review"] and not status["resumable"]
+                        assert not (await call("task", op="resume"))["ok"]
                 else:
                     assert not actions and status["state"] != "done"
                 assert (await call("find"))["ok"]
@@ -551,7 +576,7 @@ def test_live_drive_real_gate_recorded_input(offline_live, monkeypatch, allow):
     async def audio():
         yield b"\\0" * 2400
         call = backend.call
-        for invalid in (["hold ctrl"], ["open folder"], ["click -1 0"], ["click 1 1", "press a"]):
+        for invalid in (["hold ctrl"], ["open folder"], ["click -1 0"], ["click 1 1", "open folder"], ["press a"] * 13):
             assert not (await call("act", lines=invalid))["ok"]
         assert not recorder.posted and len(prompts) == 2
         for line in ("press ctrl+a", "scroll 12 40 0 200", "drag 50 60 75 80", "click 50 50"):
@@ -559,6 +584,9 @@ def test_live_drive_real_gate_recorded_input(offline_live, monkeypatch, allow):
             assert outcome["ok"] is allow, outcome
         assert len([e for e in prompts if e["action"]]) == 4
         assert bool(recorder.posted) == allow
+        batch = await call("act", lines=["press ctrl+a", 'type "draft"'])
+        assert batch["ok"] is allow and batch["completed"] == (2 if allow else 0)
+        assert sum(e["action"] for e in prompts) == (6 if allow else 5)
         check = await call("check", question="Is it complete?")
         assert check.get("answer") == "yes" and planner.calls[-1]["images"]
         await backend.close()

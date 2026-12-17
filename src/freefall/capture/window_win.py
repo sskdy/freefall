@@ -14,20 +14,34 @@ FRAME_TIMEOUT = 2.0
 MAX_OUTPUT_EDGE = 2560
 
 
-def _capture(pipe, target):
+def _capture(pipe, root, application):
+    from ..window_session import same_application
     from .._win32 import ensure_dpi_aware
 
     ensure_dpi_aware()
     try:
         while True:
-            edge, bounds = pipe.recv()
-            target = target.refreshed()
-            if target.bounds != bounds:
-                pipe.send_bytes(b"")
-                pipe.send(None)
-                continue
-            image = ImageGrab.grab(window=target.identity.hwnd)
-            if target.refreshed() != target:
+            edge, target = pipe.recv()
+            if not same_application(root.identity, target.identity) or (
+                not application and target.identity != root.identity
+            ):
+                raise RuntimeError("窗口不在授权范围内")
+            try:
+                stable = target.refreshed() == target
+                if stable:
+                    image = ImageGrab.grab(window=target.identity.hwnd)
+                    stable = target.refreshed() == target
+            except Exception:
+                if not application or target.identity == root.identity:
+                    raise
+                # A dialog can disappear between the request and PrintWindow.
+                try:
+                    target.refreshed()
+                except Exception:
+                    stable = False
+                else:
+                    raise
+            if not stable:
                 pipe.send_bytes(b"")
                 pipe.send(None)
                 continue
@@ -51,18 +65,34 @@ def _capture(pipe, target):
 class WindowCapture:
     name = "window"
 
-    def __init__(self, target):
-        self.target = target
+    def __init__(self, target, *, application=False):
+        self.application = application
+        self.root = self.target = target
+        self.revision = 0
         self._closed = False
         ctx = multiprocessing.get_context("spawn")
         self.pipe, child = ctx.Pipe()
-        self.process = ctx.Process(target=_capture, args=(child, target), daemon=True)
+        self.process = ctx.Process(target=_capture, args=(child, target, application), daemon=True)
         self.process.start()
         child.close()
 
+    def resolve(self):
+        if self.application:
+            from ..window_session import application_target
+
+            return application_target(self.root, self.target)
+        return self.target.refreshed()
+
+    def validate_scope(self, expected):
+        if self.target != expected or self.resolve() != expected:
+            raise RuntimeError("stale_target")
+
     def grab_current(self, max_edge):
         """Pair a stable frame with its exact screen placement. Skip mid-drag samples."""
-        self.target = self.target.refreshed()
+        current = self.resolve()
+        if self.target.identity != current.identity:
+            self.revision += 1
+        self.target = current
         display = self.target.display
         image = self.grab(display, max_edge, follow=True)
         return image, display
@@ -74,7 +104,7 @@ class WindowCapture:
             raise RuntimeError("窗口共享已失效")
         edge = min(max_edge, MAX_OUTPUT_EDGE)
         size = fit_size(display.width_pt, display.height_pt, edge)
-        self.pipe.send((edge, self.target.bounds))
+        self.pipe.send((edge, self.target))
         if not self.pipe.poll(FRAME_TIMEOUT):
             self.close()
             raise RuntimeError("窗口未响应，已停止共享")
@@ -84,7 +114,7 @@ class WindowCapture:
             if follow and reason is None:
                 return None
             raise RuntimeError(reason or "窗口已变化")
-        if follow and self.target.refreshed() != self.target:
+        if follow and self.resolve() != self.target:
             return None
         if not follow:
             self.target.check()
