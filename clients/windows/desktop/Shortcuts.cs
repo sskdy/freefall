@@ -36,7 +36,7 @@ namespace Freefall
         public PlannerProfile[] Profiles = new PlannerProfile[0];
         public bool Tray, Single, Follow, Remember;
         public bool Buddy = true, Draw = true, Exclude = true;
-        public int Tolerance, Theme;
+        public int Tolerance, Theme = 2;
         public double Speed = 1;
         public Shortcut[] Keys = new[] { Key.Space, Key.V, Key.S }.Select(k =>
             new Shortcut { Key = k, Mods = ModifierKeys.Control | ModifierKeys.Alt }).ToArray();

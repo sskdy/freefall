@@ -5,6 +5,7 @@ from contextlib import aclosing
 
 from . import live
 from .act.executor import INPUT_VERBS
+from .audio.vad import input_level
 from .audio.winmm import BLOCK_MS, Player, microphone
 from .brain import Brain
 from .commands import MAX_POINT_CHARS, MAX_TYPE_CHARS, Command, element_name, element_role, parse_line, quote
@@ -582,12 +583,19 @@ class Stream:
             return list(await self.brain.raw(lines))
 
     async def audio(self):
+        clock = asyncio.get_running_loop()
+        next_meter = 0.0
         device = getattr(self.ui, "microphone", None)
         async with aclosing(microphone(device) if device else microphone()) as chunks:
             async for pcm in chunks:
                 if self.agent.audio_q.full():
                     raise TransportLost("网络发送过慢，已停止麦克风")
                 self.agent.feed_audio(pcm)
+                now = clock.time()
+                if now >= next_meter:
+                    # A ten Hz display needs no backlog when the audio queue catches up.
+                    next_meter = now + 0.1
+                    self.ui.send(dict(type="level", value=input_level(pcm)))
 
     async def run(self):
         agent = self.agent

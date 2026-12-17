@@ -23,7 +23,6 @@ namespace Freefall
         readonly Stopwatch flight = new Stopwatch();
         readonly IntPtr handle;
         readonly System.Windows.Shapes.Path drop;
-        readonly Brush working;
         bool excluded;
         public bool Enabled = true;
         public double Speed = 1;
@@ -62,7 +61,6 @@ namespace Freefall
         {
             excluded = Prepare(window);
             drop = (System.Windows.Shapes.Path)window.FindName("Drop");
-            working = drop.Fill;
             handle = new WindowInteropHelper(window).Handle;
             var pulse = (FrameworkElement)window.FindName("Pulse");
             var cycle = TimeSpan.FromSeconds(1.1);
@@ -84,10 +82,9 @@ namespace Freefall
         public enum State { Working, Thinking, Waiting, Done, Error }
         public void Label(string text, State state = State.Working)
         {
-            drop.Fill = state == State.Waiting ? Brushes.DarkOrange :
-                        state == State.Thinking ? Brushes.CornflowerBlue :
-                        state == State.Done ? Brushes.MediumSeaGreen :
-                        state == State.Error ? Brushes.Crimson : working;
+            drop.Fill = (Brush)window.FindResource(state == State.Waiting ? "Warning" :
+                state == State.Error ? "Danger" : state == State.Done ? "Success" :
+                state == State.Thinking ? "Thinking" : "Accent");
             ((System.Windows.Shapes.Ellipse)window.FindName("Pulse")).Fill = drop.Fill;
             ((TextBlock)window.FindName("Label")).Text = text;
         }

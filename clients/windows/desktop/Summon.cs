@@ -98,6 +98,9 @@ namespace Freefall
                 if (String.IsNullOrEmpty(value) || value.Length > input.MaxLength) { Status("写回内容为空或过长"); return; }
                 var preview = new Window { Owner = panel, Title = "核对写回内容", Width = 460, Height = 360,
                     WindowStartupLocation = WindowStartupLocation.CenterOwner, ShowInTaskbar = false };
+                Themed(preview);
+                preview.SetResourceReference(Window.BackgroundProperty, "Page");
+                preview.SetResourceReference(Window.ForegroundProperty, "Text");
                 var content = new DockPanel { Margin = new Thickness(16) };
                 var confirm = new Button { Content = "确认写回原位置", Padding = new Thickness(10), Margin = new Thickness(0,8,0,0) };
                 confirm.Click += delegate { preview.DialogResult = true; };

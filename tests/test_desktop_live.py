@@ -85,6 +85,8 @@ def test_live_real_pumps_fake_audio_and_tools(offline_live, monkeypatch):
 
     ui = Desktop(respond)
     asyncio.run(asyncio.wait_for(ui.run({**REQUEST, "live_model": "qwen:voice"}), 6))
+    levels = [e["value"] for e in events if e["type"] == "level"]
+    assert levels and 0 < levels[0] <= 100
     assert backend.frames_sent and any(e.get("shape") == "circle" for e in events)
     assert not dict(backend.results)["act"]["ok"]
     assert any(e.get("role") == "user" for e in events)

@@ -4,21 +4,14 @@
         ShowActivated="False" ShowInTaskbar="False" Focusable="False" IsHitTestVisible="False">
   <StackPanel Orientation="Horizontal" Margin="6">
     <Canvas Width="35" Height="38">
-      <Ellipse Name="Pulse" Canvas.Left="2" Canvas.Top="2" Width="28" Height="28" Fill="#FF6233" RenderTransformOrigin="0.5,0.5">
+      <Ellipse Name="Pulse" Canvas.Left="2" Canvas.Top="2" Width="28" Height="28" Fill="{DynamicResource Accent}" RenderTransformOrigin="0.5,0.5">
         <Ellipse.RenderTransform><ScaleTransform/></Ellipse.RenderTransform>
       </Ellipse>
-      <Path Name="Drop" Stroke="White" StrokeThickness="1.6" Data="M3,3 L18.43,7.34 A9,9 0 1 1 7.34,18.43 Z">
-        <Path.Fill>
-          <LinearGradientBrush StartPoint="0,0" EndPoint="1,1">
-            <GradientStop Color="#FF9767" Offset="0"/>
-            <GradientStop Color="#FF6233" Offset="0.55"/>
-            <GradientStop Color="#E34A1C" Offset="1"/>
-          </LinearGradientBrush>
-        </Path.Fill>
+      <Path Name="Drop" Fill="{DynamicResource Accent}" Stroke="White" StrokeThickness="1.6" Data="M3,3 L18.43,7.34 A9,9 0 1 1 7.34,18.43 Z">
       </Path>
     </Canvas>
-    <Border Background="#F015171C" CornerRadius="12" Padding="11,6" VerticalAlignment="Top" MaxWidth="156">
-      <TextBlock Name="Label" FontSize="12" Foreground="White" TextTrimming="CharacterEllipsis"/>
+    <Border Background="{DynamicResource Surface}" BorderBrush="{DynamicResource Line}" BorderThickness="1" CornerRadius="12" Padding="11,6" VerticalAlignment="Top" MaxWidth="156">
+      <TextBlock Name="Label" FontSize="12" Foreground="{DynamicResource Text}" TextTrimming="CharacterEllipsis"/>
     </Border>
   </StackPanel>
 </Window>

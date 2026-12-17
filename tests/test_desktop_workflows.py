@@ -86,10 +86,13 @@ def test_live_uses_selected_device(monkeypatch):
         yield b"pcm"
 
     monkeypatch.setattr(desktop_live, "microphone", capture)
-    stream = SimpleNamespace(ui=SimpleNamespace(microphone={"index": 1, "name": "USB"}),
+    events = []
+    stream = SimpleNamespace(ui=SimpleNamespace(microphone={"index": 1, "name": "USB"}, send=events.append),
                              agent=SimpleNamespace(audio_q=asyncio.Queue(), feed_audio=seen.append))
     asyncio.run(desktop_live.Stream.audio(stream))
     assert seen == [stream.ui.microphone, b"pcm"]
+    assert len(events) == 1 and events[0]["type"] == "level"
+    assert set(events[0]) == {"type", "value"}
 
 
 def test_local_voice_rejects_remote_endpoint():

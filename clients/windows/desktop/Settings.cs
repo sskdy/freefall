@@ -22,28 +22,13 @@ namespace Freefall
         void Notice(string text) { Pref<TextBlock>("Notice").Text = text; }
         readonly DispatcherTimer follow = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(80) };
 
-        static Brush Palette(string hex) { return (Brush)new BrushConverter().ConvertFromString(hex); }
-
         void ApplyAppearance()
         {
             buddy.Configure(options);
             ink.Configure(options);
             if (!options.Remember) ForgetOrigin();
             if (options.Buddy && options.Follow) follow.Start(); else follow.Stop();
-            bool dark = options.Theme == 1;
-            if (options.Theme == 2) {
-                using (var key = Registry.CurrentUser.OpenSubKey(@"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize"))
-                    dark = key != null && Object.Equals(key.GetValue("AppsUseLightTheme"), 0);
-            }
-            Get<Border>("Card").Background = dark ? Palette("#19202D") : Brushes.White;
-            panel.Foreground = dark ? Brushes.WhiteSmoke : Palette("#15171C");
-            panel.Resources["Muted"] = dark ? Palette("#C1CBE0") : Palette("#5A606C");
-            panel.Resources["Text"] = panel.Foreground;
-            foreach (string name in new[] { "Compose", "ReplyCard", "Feedback" })
-                Get<Border>(name).Background = dark ? Palette("#2B3547") :
-                    Palette(name == "Feedback" ? "#FFF3ED" : "#F4F5F8");
-            foreach (string name in new[] { "Task", "ReplyText" })
-                Get<TextBox>(name).Foreground = panel.Foreground;
+            ApplyColors();
         }
 
         void FollowPointer(object sender, EventArgs args)

@@ -1,29 +1,29 @@
-<Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+<Window xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml" xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
  Title="Freefall · 启动与诊断" Width="620" Height="500" MinWidth="510" MinHeight="360"
- WindowStartupLocation="CenterOwner" ShowInTaskbar="False" Background="#F5F6F9"
- FontFamily="Segoe UI, Microsoft YaHei UI" FontSize="14" Foreground="#192337">
+ WindowStartupLocation="CenterOwner" ShowInTaskbar="False" Background="{DynamicResource Page}"
+ FontFamily="Segoe UI, Microsoft YaHei UI" FontSize="14" Foreground="{DynamicResource Text}">
  <Window.Resources>
-  <Style TargetType="TabItem"><Setter Property="Padding" Value="10,7"/></Style>
-  <Style TargetType="Button"><Setter Property="Padding" Value="12,7"/><Setter Property="Margin" Value="0,6,8,6"/></Style>
+  <Style TargetType="TabItem" BasedOn="{StaticResource {x:Type TabItem}}"><Setter Property="Padding" Value="10,7"/></Style>
+  <Style TargetType="Button" BasedOn="{StaticResource {x:Type Button}}"><Setter Property="Padding" Value="12,7"/><Setter Property="Margin" Value="0,6,8,6"/></Style>
   <Style TargetType="TextBlock"><Setter Property="TextWrapping" Value="Wrap"/><Setter Property="Margin" Value="0,4"/></Style>
  </Window.Resources>
  <DockPanel Margin="20">
   <DockPanel DockPanel.Dock="Top" Margin="0,0,0,12">
-   <TextBlock Name="Number" DockPanel.Dock="Right" Foreground="#55627A" VerticalAlignment="Center"/>
+   <TextBlock Name="Number" DockPanel.Dock="Right" Foreground="{DynamicResource Muted}" VerticalAlignment="Center"/>
    <TextBlock Text="开始使用 Freefall" FontWeight="SemiBold" FontSize="23"/>
   </DockPanel>
   <WrapPanel DockPanel.Dock="Bottom" HorizontalAlignment="Right" Margin="0,10,0,0">
    <Button Name="Skip" Content="跳过引导"/><Button Name="Back" Content="上一步"/>
-   <Button Name="Next" FontWeight="SemiBold" Content="下一步"/>
+   <Button Name="Next" Background="{DynamicResource Accent}" Foreground="{DynamicResource OnAccent}" FontWeight="SemiBold" Content="下一步"/>
   </WrapPanel>
-  <TextBlock Name="Message" DockPanel.Dock="Bottom" Foreground="#485874"/>
-  <TabControl Name="Steps" Padding="14" BorderBrush="#DFE3EC">
+  <TextBlock Name="Message" DockPanel.Dock="Bottom" Foreground="{DynamicResource Muted}"/>
+  <TabControl Name="Steps" Padding="14" BorderBrush="{DynamicResource Line}">
    <TabItem Header="环境">
     <ScrollViewer VerticalScrollBarVisibility="Auto"><StackPanel>
      <TextBlock Text="本机诊断" FontWeight="SemiBold" FontSize="17"/>
      <TextBlock Name="Report" Text="正在检查本机…" LineHeight="23"/>
      <Button Name="Refresh" Content="重新检查" HorizontalAlignment="Left"/>
-     <TextBlock Text="环境检查仅在本地运行。可随时从设置或托盘重新打开。" Foreground="#536585"/>
+     <TextBlock Text="环境检查仅在本地运行。可随时从设置或托盘重新打开。" Foreground="{DynamicResource Muted}"/>
     </StackPanel></ScrollViewer>
    </TabItem>
    <TabItem Header="模型"><StackPanel>

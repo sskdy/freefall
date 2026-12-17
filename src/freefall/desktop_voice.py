@@ -7,7 +7,7 @@ from contextlib import aclosing
 import httpx
 
 from .audio.stt import LocalWhisper, normalize_language, pcm_to_wav
-from .audio.vad import EnergyVAD, rms_dbfs
+from .audio.vad import EnergyVAD, input_level
 from .audio.winmm import RATE, devices, microphone
 from .config import DEFAULT_BASE_URLS, load_config
 
@@ -76,7 +76,7 @@ async def listen(ui, data, stop):
         async with aclosing(microphone(data.get("microphone"))) as chunks:
             async for pcm in chunks:
                 if stt:
-                    ui.send(dict(type="level", value=int(max(0, min(100, 100 + rms_dbfs(pcm))))))
+                    ui.send(dict(type="level", value=input_level(pcm)))
                     enqueue(vad.feed(pcm, emit_speech=False))
                 else:
                     ui.send(dict(type="pcm", pcm=base64.b64encode(pcm).decode("ascii")))

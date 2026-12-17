@@ -30,6 +30,11 @@ def rms_dbfs(pcm: bytes) -> float:
     return 20 * math.log10(math.sqrt(acc) / 32768.0)
 
 
+def input_level(pcm: bytes) -> int:
+    """Map the last 100 dB below full scale to the Windows input meter."""
+    return int(max(0, min(100, 100 + rms_dbfs(pcm))))
+
+
 @dataclass
 class VADEvent:
     kind: str  # start | speech | end

@@ -140,11 +140,24 @@ namespace Freefall
         void ShowSharing(string scope)
         {
             var stop = new Button { Content = scope + "  ·  停止共享", Padding = new Thickness(14, 6, 14, 6),
-                Background = Brushes.DarkRed, Foreground = Brushes.White };
+                FontWeight = FontWeights.SemiBold };
+            stop.SetResourceReference(Control.BackgroundProperty, "Danger");
+            stop.SetResourceReference(Control.ForegroundProperty, "OnDanger");
             stop.Click += delegate { Stop(); };
-            sharing = new Window { WindowStyle = WindowStyle.None, ShowActivated = false, ShowInTaskbar = false,
+            var row = new StackPanel { Orientation = Orientation.Horizontal };
+            if (Realtime) {
+                liveWave = new System.Windows.Controls.Primitives.UniformGrid { Columns = 16, Width = 85, Height = 25, Margin = new Thickness(6,0,12,0) };
+                BuildWave(liveWave);
+                row.Children.Add(liveWave);
+            }
+            row.Children.Add(stop);
+            var card = new Border { CornerRadius = new CornerRadius(14), Padding = new Thickness(5), Child = row, BorderThickness = new Thickness(1) };
+            card.SetResourceReference(Border.BackgroundProperty, "Surface");
+            card.SetResourceReference(Border.BorderBrushProperty, "Line");
+            sharing = new Window { AllowsTransparency = true, Background = Brushes.Transparent, WindowStyle = WindowStyle.None, ShowActivated = false, ShowInTaskbar = false,
                 Topmost = true, ResizeMode = ResizeMode.NoResize, SizeToContent = SizeToContent.WidthAndHeight,
-                Left = SystemParameters.WorkArea.Left + 12, Top = SystemParameters.WorkArea.Top + 12, Content = stop };
+                Left = SystemParameters.WorkArea.Left + 12, Top = SystemParameters.WorkArea.Top + 12, Content = card };
+            sharing.Closed += delegate { liveWave = null; };
             SetWindowDisplayAffinity(new WindowInteropHelper(sharing).EnsureHandle(), Buddy.ExcludeFromCapture);
             sharing.Closing += delegate { if (sharing != null) Stop(); };
             sharing.Show();

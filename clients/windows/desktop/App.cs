@@ -62,7 +62,7 @@ namespace Freefall
         public static Window Load(string resource)
         {
             using (var stream = typeof(App).Assembly.GetManifestResourceStream(resource))
-                return (Window)XamlReader.Load(stream);
+                return Themed((Window)XamlReader.Load(stream));
         }
 
         T Get<T>(string id) where T : class { return (T)panel.FindName(id); }
@@ -96,6 +96,16 @@ namespace Freefall
             input = Get<TextBox>("Task");
             models = Get<ComboBox>("Provider");
             mode = Get<ComboBox>("Mode");
+            InitModes();
+            var modelOptions = Get<Expander>("ModelOptions");
+            modelOptions.Collapsed += delegate { Visible("ModelOptions", false); };
+            Btn("ModelShortcut").Click += delegate {
+                bool open = !modelOptions.IsExpanded;
+                Visible("ModelOptions", open);
+                modelOptions.IsExpanded = open;
+                if (open) models.Focus();
+            };
+            Microsoft.Win32.SystemEvents.UserPreferenceChanged += WatchTheme;
             shareOne = Get<CheckBox>("Private");
             memory = Get<CheckBox>("Memory");
             Get<TextBox>("LiveModel").TextChanged += delegate { ForgetTurns(); Refresh(); };
@@ -164,7 +174,7 @@ namespace Freefall
                 Status("已清除本次问答和最近的任务");
                 input.Focus();
             };
-            speech.Level += value => Get<ProgressBar>("Volume").Value = value;
+            speech.Level += ShowLevel;
             speech.Preview += text => {
                 if (Realtime && worker != null && !String.IsNullOrEmpty(text))
                     buddy.Label("Live · " + text);
@@ -243,7 +253,7 @@ namespace Freefall
             Btn("Deny").Click += delegate { Answer(false); };
             Btn("Mic").Click += async delegate { await Dictate(); };
             input.TextChanged += delegate { replay = null; Refresh(); };
-            input.KeyDown += async (s, e) => {
+            input.PreviewKeyDown += async (s, e) => {
                 if (e.Key == Key.Enter && Keyboard.Modifiers == ModifierKeys.None) {
                     e.Handled = true;
                     await Start();
@@ -293,6 +303,7 @@ namespace Freefall
                 if (worker != null) { e.Cancel = true; Stop(); }
             };
             panel.Closed += delegate {
+                Microsoft.Win32.SystemEvents.UserPreferenceChanged -= WatchTheme;
                 if (automation != null) automation.Dispose();
                 if (idleHost != null) idleHost.Dispose();
                 bindings.ReleaseUnused(new int[0], id => UnregisterHotKey(handle, id));
@@ -363,6 +374,7 @@ namespace Freefall
                 if (!smoke && !SetupComplete()) ShowSetup();
                 else if (!smoke && options.Tray) Collapse();
                 if (smoke) {
+                    CheckPresentation();
                     Smoke.CheckSettings();
                     CheckRecovery();
                     ShowSetup();
@@ -546,9 +558,13 @@ namespace Freefall
             Get<StackPanel>("Original").IsEnabled = worker == null && !speech.Active;
             Btn("Library").IsEnabled = ready && worker == null && !speech.Active && !saving;
             Visible("Hint", input.Text.Length == 0);
-            Visible("Volume", speech.Active);
+            Visible("AudioMeter", speech.Active);
             Btn("Mic").Content = speech.Active ? "结束听写" : "听写";
             Visible("Compose", !Realtime);
+            if (Realtime) Get<Expander>("ModelOptions").IsExpanded = false;
+            Get<TextBlock>("ModelName").Text = (Remote ? "独立 Brain" : LocalOnly ? "本地指令" : models.Text) + "  ⌄";
+            Btn("ModelShortcut").IsEnabled = !Remote && !LocalOnly && !speech.Active && !saving;
+            Get<TextBlock>("ActionHint").Text = Realtime ? "连按两次 Esc 结束" : "Enter 发送   ·   Shift + Enter 换行";
             Visible("Streaming", Realtime);
             Visible("Mic", !Realtime);
             Visible("AutoSend", !Realtime);
@@ -584,6 +600,7 @@ namespace Freefall
                     !options.AllowDrive && (Mode)i != Mode.Guide && (Mode)i != Mode.Realtime ? false :
                     LocalOnly ? (Mode)i == Mode.Drive || (Mode)i == Mode.Background :
                     !Demo || IsRealtime((Mode)i);
+            RefreshModes();
             Get<CheckBox>("AutoSend").IsEnabled = !Demo && editable;
             windows.IsEnabled = editable;
             recent.IsEnabled = editable;
@@ -651,7 +668,7 @@ namespace Freefall
             Status(hold ? "按住说话 · 松开后核对文字" : "正在本地听写 · 最长 45 秒，再按一次结束");
             if (hold) release.Start();
             var voice = new VoiceRequest(hold && !Demo && Get<CheckBox>("AutoSend").IsChecked == true, input.Text);
-            Get<ProgressBar>("Volume").Value = 0;
+            ResetLevel();
             ConfigureInput();
             var listening = speech.Listen(voice, text => {
                 input.AppendText(text);
@@ -885,6 +902,9 @@ namespace Freefall
                     Record(text);
                     Status(text);
                     break;
+                case "level":
+                    ShowLevel((int)msg["value"]);
+                    break;
                 case "listening":
                     nativeStreaming = msg.ContainsKey("native_voice") && (bool)msg["native_voice"];
                     Visible("OnAir", true);
@@ -1044,6 +1064,7 @@ namespace Freefall
                     return 1;
                 }
                 var application = new Application { ShutdownMode = ShutdownMode.OnMainWindowClose };
+                InstallTheme(application);
                 var app = new App(test);
                 return application.Run(app.panel);
             }

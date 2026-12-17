@@ -5,6 +5,38 @@ using System.Web.Script.Serialization;
 
 namespace Freefall
 {
+    sealed partial class App
+    {
+        void CheckPresentation()
+        {
+            var original = options.Theme;
+            try {
+                foreach (int theme in new[] { 0, 1, 2 }) {
+                    options.Theme = theme;
+                    ApplyAppearance();
+                    panel.UpdateLayout();
+                    if (Get<System.Windows.Controls.Border>("Card").Background != panel.FindResource("Surface"))
+                        throw new InvalidOperationException("Stale theme");
+                }
+                if (mode.Items.Count != Enum.GetValues(typeof(Mode)).Length)
+                    throw new InvalidOperationException("Missing task modes");
+                var tabs = Get<System.Windows.Controls.Primitives.UniformGrid>("Modes");
+                foreach (System.Windows.Controls.Button tab in tabs.Children) {
+                    var target = (Mode)tab.Tag;
+                    if (tab.IsEnabled != ((System.Windows.Controls.ComboBoxItem)mode.Items[(int)target]).IsEnabled)
+                        throw new InvalidOperationException("Mode permissions out of sync");
+                }
+                ShowLevel(100);
+                ResetLevel();
+                foreach (System.Windows.Controls.Border bar in Get<System.Windows.Controls.Primitives.UniformGrid>("Wave").Children)
+                    if (bar.Height != RestHeight) throw new InvalidOperationException("Stale audio meter");
+            } finally {
+                options.Theme = original;
+                ApplyAppearance();
+            }
+        }
+    }
+
     static class Smoke
     {
         public static void CheckLibrary(LibraryView view)

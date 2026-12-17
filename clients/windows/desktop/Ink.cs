@@ -76,7 +76,7 @@ namespace Freefall
 
         static Brush Paint(string value)
         {
-            if (value == null) return new SolidColorBrush(Color.FromRgb(255, 98, 51));
+            if (value == null) return (Brush)Application.Current.FindResource("Accent");
             // The wire format is RGBA, WPF takes ARGB. Mint has no WPF named colour.
             if (value == "mint") value = "#00bfa5";
             if (value.StartsWith("#") && value.Length == 9) value = "#" + value.Substring(7) + value.Substring(1, 6);
