@@ -110,6 +110,29 @@
             </DockPanel>
           </StackPanel>
         </Expander>
+        <StackPanel Name="ExecutionOptions" Margin="0,12,0,0">
+          <WrapPanel>
+            <CheckBox Name="LocalOnly" Content="仅本地指令" FontSize="13" VerticalAlignment="Center"
+                      ToolTip="使用内置指令，不识别时停止，不调用模型。"/>
+            <CheckBox Name="Smart" Content="模型核验" FontSize="13" Margin="16,0,0,0" VerticalAlignment="Center"
+                      ToolTip="允许当前模型额外查看画面，判断风险、页面变化和任务完成情况。需支持图片输入，可能额外计费。"/>
+            <CheckBox Name="Navigation" Content="授权本次标签切换" FontSize="13" Margin="16,0,0,0" VerticalAlignment="Center"
+                      ToolTip="仅对所选窗口内可核验、低风险的标签页免去逐步确认。每次任务结束后重置。"/>
+          </WrapPanel>
+          <ComboBox Name="QuickCommands" Visibility="Collapsed" Margin="0,8,0,0" Padding="7" SelectedIndex="0"
+                    AutomationProperties.Name="本地指令示例">
+            <ComboBoxItem Content="选择指令填入输入框，核对后再开始" />
+            <ComboBoxItem Content="向下滚动" Tag="scroll down"/>
+            <ComboBoxItem Content="向上翻一页" Tag="page up"/>
+            <ComboBoxItem Content="再滚动一次" Tag="again"/>
+            <ComboBoxItem Content="切到下一标签页" Tag="next tab"/>
+            <ComboBoxItem Content="切到上一标签页" Tag="previous tab"/>
+            <ComboBoxItem Content="放大" Tag="zoom in"/>
+            <ComboBoxItem Content="打开下载文件夹" Tag="open Downloads"/>
+            <ComboBoxItem Content="打开网址" Tag="open https://example.org"/>
+            <ComboBoxItem Content="复制截图区域 · 左 上 宽 高" Tag="copy 0 0 320 180"/>
+          </ComboBox>
+        </StackPanel>
         <CheckBox Name="Vision" Content="视觉辅助 · 允许向规划模型发送截图用于定位、核验和委派"
                   Visibility="Collapsed" Margin="0,10,0,0" FontSize="12"
                   ToolTip="仅适用于支持图片输入的规划模型。关闭时，Live 仍会收到共享画面。"/>

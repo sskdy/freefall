@@ -155,20 +155,29 @@ def prepare(data):
         raise ValueError("单窗口共享不能使用全局控制，请选择后台模式")
     if not isinstance(guide, bool) or (guide and live):
         raise ValueError("Guide never controls the computer")
-    spec = data.get("provider", DEMO)
+    spec = DEMO if data.get("local_only") is True else data.get("provider", DEMO)
     if not isinstance(text, str) or not text.strip() or not isinstance(live, bool):
         raise ValueError("Expected task text and a boolean live flag")
     if not isinstance(spec, str) or split_spec(spec)[0] not in VENDORS:
         raise ValueError("Use vendor:model")
+    local_only, smart, navigation = (data.get(name, False) for name in ("local_only", "smart", "navigation"))
+    if any(type(v) is not bool for v in (local_only, smart, navigation)):
+        raise ValueError("无效的桌面执行设置")
+    if (local_only and (guide or realtime or smart)) or (navigation and (not background or realtime)):
+        raise ValueError("该模式不支持所选授权范围")
+    if smart and (realtime or not (background or live)):
+        raise ValueError("模型核验仅用于非实时执行任务")
     scripted = split_spec(spec)[0] == "fake"
     if vision and (scripted or not model):
         raise ValueError("视觉辅助需要实时模型和支持图片的规划模型")
-    if scripted and (live or guide or background or spec != DEMO) and not model:
+    if scripted and (live or guide or background or spec != DEMO) and not model and not local_only:
         raise ValueError("Demo is available only in preview")
     live = live or background
     args = build_parser().parse_args(["run", "--live" if live else "--dry-run"])
     args.provider, args.text, args.decider = spec.strip(), text.strip(), "local"
     args.guide = guide
+    args.local_only, args.smart, args.navigation = local_only, smart, navigation
+    args.instant = None
     args.window = window
     args.partners = partners
     args.background = background
@@ -183,15 +192,20 @@ def prepare(data):
     cfg.confirmations = True
     cfg.risk_check = "mutating"
     if live:
-        # Keep the entire risk score range gated, even with a UIA table.
-        cfg.risk_threshold = 0.0
+        # Only the optional navigation policy can grant individual low-risk tab selections.
+        if not navigation:
+            cfg.risk_threshold = 0.0
         cfg.risk_fast_path = False
     cfg.runs_dir = str(Path(cfg.data_dir) / "runs")
     return args, cfg
 
 
 class Desktop:
-    def __init__(self, send):
+    def __init__(self, send, local=None):
+        from .desktop_actions import LocalRequests
+
+        self.local = local or LocalRequests()
+        self.system_actions = None
         self.send = send
         self.pending = None
         self.choice_count = 0
@@ -305,7 +319,13 @@ class Desktop:
             self.send({"type": "dismiss", "id": token})
 
     async def confirm(self, cmd, verdict):
-        effect = ""
+        try:
+            effect = ""
+            if self.system_actions and cmd.verb in ("open", "copy"):
+                effect = await asyncio.to_thread(self.system_actions.describe, cmd)
+        except ValueError as exc:
+            self.status(str(exc))
+            return False
         if cmd.verb == "el_type":
             scope = cmd.args.get("element", {}).get("edit")
             effect = {
@@ -421,7 +441,7 @@ class Desktop:
         if data.get("replay") and (args.live or args.realtime or args.guide):
             raise ValueError("历史任务仅支持预演")
         if (data.get("long_memory") is True or data.get("archive") is True) and (
-            args.live_model or split_spec(cfg.provider)[0] != "fake"
+            args.local_only or args.live_model or split_spec(cfg.provider)[0] != "fake"
         ):
             from .desktop_library import Journal
 
@@ -450,10 +470,23 @@ class Desktop:
         return await self._run(args, cfg, data)
 
     async def _run(self, args, cfg, data):
+        from .desktop_actions import SystemActions
+
+        self.system_actions = SystemActions(private=args.window is not None)
         self.vision = args.vision
-        if not args.live_model:
+        if not args.realtime and not args.guide and (args.local_only or args.provider != DEMO):
+            args.instant = self.local.route(args)
+            if not args.instant and args.local_only:
+                raise ValueError("未识别的本地指令，未发送给模型")
+        if args.instant and self.journal:
+            # Local commands can contain literal input. Do not feed them into
+            # future planner prompts via automatic recent-task memory.
+            self.journal.memory = False
+        if args.smart and not args.instant:
+            cfg.decider = "structured:" + cfg.provider
+        if not args.live_model and not args.instant:
             use_key(cfg, data.get("key"), saved=data.get("saved") is True)
-        if self.journal and not args.live_model:
+        if self.journal and not args.live_model and not args.instant:
             self.long_hint = await asyncio.to_thread(self.journal.hint, args.window)
         if args.realtime:
             from .audio.stt import voice_stays_local
@@ -482,7 +515,12 @@ class Desktop:
             if args.background:
                 prompt += "仅限控件操作和窗口内滚动。"
             prompt += "每一步都需确认。说话可撤销待确认的操作。"
-        if args.live and not await self.ask(f"{args.live_model or cfg.provider} · {prompt}\n{args.text}"):
+        if args.navigation:
+            prompt += "本次允许直接选择低风险标签页。写入、提交和其他控件操作仍需逐项确认。"
+        if args.smart and not args.instant:
+            prompt += "允许使用当前模型核验操作结果和页面变化，可能产生额外调用。"
+        source = "本地即时指令" if args.instant else args.live_model or cfg.provider
+        if args.live and not await self.ask(f"{source} · {prompt}\n{args.text}"):
             self.send({"type": "cancelled"})
             return 1
         from .server.session import Session
@@ -612,6 +650,9 @@ async def session(ui, fd):
 
 async def serve(send, source, env_path):
     """One private WPF pipe, one active session. Never replay a request on failure."""
+    from .desktop_actions import LocalRequests
+
+    local = LocalRequests()
     current = None
     sequence = 0
 
@@ -643,7 +684,7 @@ async def serve(send, source, env_path):
                 if message["seq"] != sequence + 1 or current is not None:
                     raise ValueError("Overlapping or stale desktop request")
                 sequence = message["seq"]
-                current = Desktop(send)
+                current = Desktop(send, local)
                 current.task = asyncio.create_task(run(current, message.pop("request"), sequence))
                 # A stop may already be buffered immediately behind the request.
                 await asyncio.sleep(0)

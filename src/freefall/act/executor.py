@@ -36,6 +36,8 @@ class Executor:
     ):
         self.backend = backend
         self.elements = elements
+        self.system_actions = None
+        self.current_frame = None
         self.clock = clock
         self.killswitch = killswitch or KillSwitch()
         self.live = live
@@ -55,6 +57,27 @@ class Executor:
             except Exception as exc:
                 res.error = str(exc)
                 return res
+        if self.live and self.current_frame and frame and cmd.verb in INPUT_VERBS:
+            from ..server.dispatch import stale
+
+            latest = self.current_frame()
+            if not latest or latest.display != frame.display or stale(cmd, frame, latest, self.clock.now()):
+                return ExecResult(cmd, error="stale_target")
+        if cmd.verb in ("open", "copy") and self.system_actions:
+            if self.killswitch.stopped:
+                return ExecResult(cmd, error="stopped by kill switch")
+            try:
+                if self.live:
+                    self.system_actions.execute(cmd, frame, True)
+                else:
+                    await asyncio.to_thread(self.system_actions.execute, cmd, frame, False)
+                res.injected = self.live
+            except ValueError as exc:
+                res.error = str(exc)
+            except Exception:
+                res.error = "系统操作失败，请检查目标或剪贴板状态"
+            res.posted_t = self.clock.now()
+            return res
         if cmd.verb in ELEMENT_VERBS:
             # Only a client that sent the element table can act on its ids.
             if self.elements is None:
@@ -78,6 +101,13 @@ class Executor:
             return res
         try:
             mapping = Mapping.for_frame(frame) if frame is not None else None
+            special = getattr(self.backend, "special", None)
+            if self.live and special and self.killswitch.stopped:
+                return ExecResult(cmd, error="stopped by kill switch")
+            if self.live and special and not self.held.keys and not self.held.button and special(cmd, mapping):
+                res.injected = True
+                res.posted_t = self.clock.now()
+                return res
             res.events = plan_events(cmd, mapping, deepcopy(self.held))
             validate = getattr(self.backend, "validate", None)
             if validate:

@@ -77,11 +77,13 @@ Without a configured default the app starts in offline demo mode. Keep
   Prompts expire after 60 seconds. Both control modes reset to preview after a run.
 - **后台** requires one selected window. UI Automation supports Invoke,
   Toggle, SelectionItem, ExpandCollapse and Value on compatible controls.
-  `type #N` replaces a writable edit's entire value. Explicit focus changes
-  are refused. Coordinate commands still support standard Win32 buttons,
-  scrolling and plain Edit controls. Failed element operations never retry
-  as clicks. Authorization prompts and target applications can take focus.
-  Check the resulting screen before continuing.
+  `type #N` replaces a writable edit's entire value. For a standard Win32
+  Edit, `focus #N` selects a destination within the task without activating
+  the window. Double-click a word or drag inside the same field to select
+  text. Ctrl+A, Ctrl+Home and Ctrl+End use the control's selection API.
+  Right-click requests the target's context menu. A separate top-level
+  popup stays outside the shared window. Global shortcuts and cross-window
+  drags are unavailable. Authorization prompts and apps can take focus.
 - **Esc twice** stops a running task. The tray menu also has a stop command.
   Input hooks may miss keys while an elevated application has focus.
 - **只共享一个窗口** limits preview, guide, Live or background to the selected
@@ -96,6 +98,45 @@ Without a configured default the app starts in offline demo mode. Keep
   (by default the display under the pointer at startup). Real models receive
   screenshots and task text, including in preview. The quick picker holds the
   ten latest non-demo requests until exit.
+
+### Local commands and execution checks
+
+Choose **仅本地指令** in preview, control or background mode to run without
+a provider or key. Pick an example, edit the arguments and start. The picker
+inserts commands using the shared instant syntax. Preview simulates actions.
+An unrecognized local-only request stops on the device. With a real planner
+selected and this option off, recognized commands still run locally and
+other requests go to the planner. Local commands skip automatic long-term
+memory. The optional local task archive can still record the request text.
+
+- Try `scroll down`, `page up` or `again`. A repeat uses the last successful
+  scroll for up to 15 seconds in the same capture scope and execution mode.
+- Try `next tab` or `previous tab`. Background mode needs one switchable
+  tab group with one selected tab. Direct typing and supported edit keys
+  such as `press ctrl+a` need one writable standard Edit. An incomplete
+  control list or ambiguous target stops the command.
+- In full-display mode try `open 飞书`, `open Downloads` or
+  `open https://example.org`. Review the resolved target before approving.
+  App names use Windows registrations and installed display names.
+  Single-window tasks cannot open external targets.
+- `copy 0 0 320 180` copies the top-left rectangle of the current capture
+  after confirmation. The arguments are left, top, width and height in
+  screenshot pixels, which can differ from desktop pixels. This replaces
+  the clipboard. Preview leaves the clipboard alone.
+
+**模型核验** allows extra calls to the selected image-capable planner in
+non-Live control and background tasks. It assesses risk and checks the
+result against the screen. These calls may incur charges. An unavailable
+risk assessment requires confirmation. A missing completion verdict leaves
+the result unverified. Instant commands do not use this option.
+
+**授权本次标签切换** only applies to the current background task. After
+initial consent, an enabled, named, low-risk UIA tab with a SelectionItem
+pattern outside menus and dialogs can be selected without another prompt.
+Writes, button presses, opening targets and clipboard changes still ask.
+If the target becomes stale before dispatch, the background planner drops
+the batch and can replan from a fresh observation up to twice. An uncertain
+write stops execution. Verification never resends the write.
 
 ### Memory and task history
 
@@ -281,7 +322,7 @@ use an offline planner. The credential tests use a simulated vault.
 ```powershell
 & ./clients/windows/desktop/test-voice.ps1
 $env:FREEFALL_WINDOWS_E2E = "1"
-.venv/Scripts/python.exe -B -m pytest -p no:cacheprovider tests/test_desktop.py tests/test_desktop_guide.py tests/test_desktop_live.py tests/test_desktop_automation.py tests/test_desktop_env.py tests/test_desktop_keys.py tests/test_desktop_library.py tests/test_window_session.py
+.venv/Scripts/python.exe -B -m pytest -p no:cacheprovider tests/test_desktop.py tests/test_desktop_actions.py tests/test_desktop_guide.py tests/test_desktop_live.py tests/test_desktop_automation.py tests/test_desktop_env.py tests/test_desktop_keys.py tests/test_desktop_library.py tests/test_window_session.py
 ```
 
 To exercise installed applications, build the desktop client first and

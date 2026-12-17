@@ -245,6 +245,8 @@ def test_uia_tracking_and_native_patterns():
                 source.apply_control(press, button, [0, 0, 0, 0])
             source.apply_control(press, button, native["bounds"])
             assert gui.SendMessage(button, c.BM_GETCHECK, 0, 0)
+            focus = send("el_focus", anchor=anchors["AXTextField"])
+            assert focus["hwnd"] == edit
             native = send("el_type", anchor=anchors["AXTextField"], text="新的文字")
             assert native["hwnd"] == edit
             replace_text = Command("el_type", {"text": "新的文字"}, 'type #2 "新的文字"')
@@ -598,3 +600,71 @@ def test_same_wpf_host_two_private_previews(monkeypatch, tmp_path):
                     await child.wait()
 
         asyncio.run(asyncio.wait_for(run(), 20))
+
+
+@desktop_only
+def test_background_local_selection_contracts():
+    import win32gui as gui
+    import win32con as c
+
+    from freefall.act.mapping import Mapping
+    from freefall.commands import parse_line
+    from freefall.window_session import bind
+
+    with fixture_windows() as (target, cover, edit, button):
+        source = BackgroundInput(bind(target))
+        source.apply_control(Command("el_focus", {}, "focus #1"), edit, gui.GetWindowRect(edit))
+        gui.SetWindowText(edit, "one two three")
+        mapping = Mapping(280, 150, 40, 40, 280, 150)
+        before = gui.GetForegroundWindow()
+
+        def selection():
+            import win32api
+            state = gui.SendMessage(edit, c.EM_GETSEL, 0, 0)
+            return win32api.LOWORD(state), win32api.HIWORD(state)
+
+        assert source.special(parse_line("press ctrl+a"), mapping)
+        assert selection() == (0, 13)
+        assert source.special(parse_line("press ctrl+end"), mapping)
+        assert selection() == (13, 13)
+        assert source.special(parse_line("double 15 55"), mapping)
+        assert selection() == (0, 3)
+        assert source.special(parse_line("drag 12 55 80 55"), mapping)
+        start, end = selection()
+        assert start < end
+        with pytest.raises(RuntimeError):
+            source.special(parse_line("drag 12 55 80 110"), mapping)
+        with pytest.raises(RuntimeError):
+            source.special(parse_line("double 15 12"), mapping)
+        assert gui.GetForegroundWindow() == before
+        assert gui.GetWindowText(edit) == "one two three"
+
+
+@desktop_only
+def test_local_shortcut_in_covered_window(monkeypatch, tmp_path):
+    import win32api
+    import win32con as c
+    import win32gui as gui
+    from freefall.desktop import Desktop
+
+    monkeypatch.setenv("FREEFALL_DATA_DIR", str(tmp_path))
+    with fixture_windows() as (target, cover, edit, button), native_controls(target) as send:
+        gui.SetWindowText(edit, "typed 世界")
+        foreground = gui.GetForegroundWindow()
+        events = []
+
+        def respond(event):
+            events.append(event)
+            if event["type"] == "confirm":
+                ui.receive(dict(id=event["id"], allow=True))
+            elif event["type"] == "uia":
+                request = {k: v for k, v in event.items() if k not in {"type", "id"}}
+                ui.receive(dict(id=event["id"], uia=send(**request)))
+
+        ui = Desktop(respond)
+        request = dict(text="press ctrl+a", local_only=True, background=True, uia=True, window=asdict(target))
+        assert asyncio.run(asyncio.wait_for(ui.run(request), 12)) == 0, events[-1]
+        state = gui.SendMessage(edit, c.EM_GETSEL, 0, 0)
+        assert (win32api.LOWORD(state), win32api.HIWORD(state)) == (0, 8)
+        assert gui.GetForegroundWindow() == foreground
+        assert any(e.get("op") == "el_focus" for e in events)

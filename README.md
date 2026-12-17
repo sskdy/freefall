@@ -32,6 +32,7 @@ across approved windows. Private capture follows window moves and resizes.
 A separate Live Drive mode supports confirmed mouse and keyboard input.
 UI Automation lets annotations follow controls as they move. The desktop
 client also supports Office selection editing, web and Feishu controls,
+[local commands and execution checks](clients/windows/README.md#local-commands-and-execution-checks),
 and [optional memory and task history](clients/windows/README.md#memory-and-task-history).
 Build it with PowerShell and the project Python environment.
 

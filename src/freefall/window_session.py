@@ -162,7 +162,7 @@ class BackgroundInput:
 
         for e in events:
             if e.flags or e.key in MODIFIERS or e.kind == "mouse_drag":
-                raise ValueError("后台模式不支持组合键或拖动")
+                raise ValueError("此控件不支持该组合键或拖动方式")
             if e.kind in {"key_down", "key_up"} and e.key not in VK_NAMES:
                 raise ValueError("此按键无法在后台发送")
             if e.kind in {"mouse_down", "mouse_up"} and (e.x is None or e.y is None):
@@ -217,15 +217,121 @@ class BackgroundInput:
             raise RuntimeError("控件已变化")
         if cmd.verb == "el_press" and gui.GetClassName(hwnd).lower() == "button":
             self._button(root, hwnd)
+        elif cmd.verb == "el_focus":
+            self._check_edit(root, hwnd)
+            self.selected = hwnd
         elif cmd.verb == "el_type":
             self._check_edit(root, hwnd)
             _, ok = gui.SendMessageTimeout(
                 hwnd, c.WM_SETTEXT, 0, cmd.args["text"], c.SMTO_ABORTIFHUNG, CONTROL_TIMEOUT_MS
             )
-            if not ok:
-                raise RuntimeError("无法更新文本框")
+            if not ok or self._read_edit(root, hwnd) != cmd.args["text"]:
+                raise RuntimeError("无法核验文本框更新")
+            self.selected = hwnd
         else:
             raise RuntimeError("不支持此控件操作")
+
+    # EM_CHARFROMPOS and EM_GETSEL use 16-bit offsets. Refuse larger
+    # controls instead of silently truncating the target character index.
+    MAX_EDIT = (1 << 16) - 2
+
+    def _edit_message(self, root, hwnd, msg, wparam=0, lparam=0):
+        import win32con as c
+        import win32gui as gui
+
+        self._check_edit(root, hwnd)
+        return gui.SendMessageTimeout(hwnd, msg, wparam, lparam, c.SMTO_ABORTIFHUNG, CONTROL_TIMEOUT_MS)[1]
+
+    def _length(self, root, hwnd):
+        import win32con as c
+
+        length = self._edit_message(root, hwnd, c.WM_GETTEXTLENGTH)
+        if not 0 <= length <= self.MAX_EDIT:
+            raise RuntimeError("文本框过大，无法精确选择")
+        return length
+
+    def _read_edit(self, root, hwnd):
+        import ctypes
+        import win32con as c
+
+        size = self._length(root, hwnd)
+        buffer = ctypes.create_unicode_buffer(size + 1)
+        copied = self._edit_message(root, hwnd, c.WM_GETTEXT, size + 1, ctypes.addressof(buffer))
+        if copied != size:
+            raise RuntimeError("文本框内容已变化")
+        return buffer.value
+
+    def _select(self, root, hwnd, start, end):
+        import win32api
+        import win32con as c
+
+        self._edit_message(root, hwnd, c.EM_SETSEL, start, end)
+        result = self._edit_message(root, hwnd, c.EM_GETSEL)
+        if (win32api.LOWORD(result), win32api.HIWORD(result)) != (min(start, end), max(start, end)):
+            raise RuntimeError("无法核验选区")
+        self.selected = hwnd
+
+    # These are the exact chords implemented with EM_SETSEL, without
+    # ever synthesizing a system-wide modifier.
+    selection_keys = {frozenset(("control", key)): key for key in ("a", "home", "end")}
+
+    def special(self, cmd, mapping):
+        """Handle a complete gesture atomically without posting modifier or mouse-down messages."""
+        keys = frozenset(cmd.args.get("keys", ()))
+        shortcut = self.selection_keys.get(keys) if cmd.verb == "press" else None
+        context = cmd.verb == "click" and cmd.args.get("button") == "right"
+        if not shortcut and not context and cmd.verb not in ("double", "drag"):
+            return False
+        import win32api
+        import win32con as c
+        import win32gui as gui
+
+        root = self.target.check()
+        if shortcut:
+            hwnd = self.selected
+            size = self._length(root, hwnd)
+            self._select(root, hwnd, size if shortcut == "end" else 0, 0 if shortcut == "home" else size)
+            return True
+
+        def locate(suffix):
+            point = tuple(map(int, mapping.to_global(cmd.args["x" + suffix], cmd.args["y" + suffix])))
+            hwnd, local = self._hit(root, point)
+            return hwnd, local, point
+
+        def offset(hwnd, local):
+            value = self._edit_message(root, hwnd, c.EM_CHARFROMPOS, 0, win32api.MAKELONG(*local))
+            return win32api.LOWORD(value)
+
+        if cmd.verb == "drag":
+            hwnd, start, _ = locate("1")
+            other, end, _ = locate("2")
+            if hwnd != other:
+                raise RuntimeError("只允许在同一文本框内拖动选择")
+            self._length(root, hwnd)
+            self._select(root, hwnd, offset(hwnd, start), offset(hwnd, end))
+            return True
+
+        hwnd, local, point = locate("")
+        if context:
+            self.selected = None
+            gui.PostMessage(hwnd, c.WM_CONTEXTMENU, hwnd, win32api.MAKELONG(*point))
+            return True
+        import re
+
+        text = self._read_edit(root, hwnd)
+        position = offset(hwnd, local)
+        # Win32 indexes UTF-16 units. Split words, punctuation and whitespace
+        # without converting every prefix repeatedly.
+        start = 0
+        for span in re.finditer(r"\w+|\s+|[^\w\s]+", text):
+            end = start + len(span[0].encode("utf-16-le")) // 2
+            if start <= position < end:
+                if self._read_edit(root, hwnd) != text:
+                    raise RuntimeError("文本框内容已变化")
+                self._select(root, hwnd, start, end)
+                return True
+            start = end
+        raise RuntimeError("此处没有可选择的文字")
 
     def _button(self, root, hwnd):
         import win32api

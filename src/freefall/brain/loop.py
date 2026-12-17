@@ -1079,8 +1079,11 @@ class Brain:
             if cmd.verb in draw.ALL_DRAW_VERBS:
                 self.draw_budget.release(cmd)  # not on screen: its kept slot is free
             self.feedback.append(f"{cmd.as_written} failed: {res.error}")
-            self._stop_on_refused(cmd, f"{cmd.verb} failed: {res.error}")
+            self._action_failed(cmd, res.error)
         self._finish_timing(timing)
+
+    def _action_failed(self, cmd: Command, error: str) -> None:
+        self._stop_on_refused(cmd, f"{cmd.verb} failed: {error}")
 
     def _stop_on_refused(self, cmd: Command, why: str) -> None:
         # A release counts too: a declined `release mouse` lets go where the

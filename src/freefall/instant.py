@@ -30,6 +30,7 @@ from __future__ import annotations
 
 import math
 import re
+from collections.abc import Callable
 from dataclasses import dataclass
 
 from .act.keys import parse_combo
@@ -190,7 +191,7 @@ def match(
     last_scroll: tuple[float, int, int] | None = None,
     now: float | None = None,
     platform: str | None = None,
-    app: str | None = None,
+    app: str | Callable[[], str | None] | None = None,
 ) -> Intent | None:
     """The instant command `text` asks for, or None (send it to the model).
 
@@ -231,7 +232,7 @@ def match(
     if not any(q in s for q in "\"'“”‘«»"):
         m = _SHORTCUT.match(low.lstrip("¡¿").strip())
         if m and m.lastgroup:
-            if m.lastgroup in BROWSER_ONLY and not is_browser(app):
+            if m.lastgroup in BROWSER_ONLY and not is_browser(app() if callable(app) else app):
                 # Not here, and not as anything else either: "open the find
                 # bar" must not become `open "find bar"`.
                 return None

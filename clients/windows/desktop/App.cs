@@ -84,7 +84,8 @@ namespace Freefall
         bool Cloud { get { return LiveModel.Length != 0; } }
         bool Background { get { return SelectedMode == Mode.Background || (Realtime && !Guide && !Drive); } }
         bool Private { get { return shareOne.IsChecked == true; } }
-        bool Demo { get { return models.Text.Trim() == demo; } }
+        bool LocalOnly { get { return !Realtime && !Guide && Get<CheckBox>("LocalOnly").IsChecked == true; } }
+        bool Demo { get { return !LocalOnly && models.Text.Trim() == demo; } }
 
         App(bool test)
         {
@@ -96,6 +97,17 @@ namespace Freefall
             memory = Get<CheckBox>("Memory");
             Get<TextBox>("LiveModel").TextChanged += delegate { ForgetTurns(); Refresh(); };
             expiry.Tick += delegate { RefreshHistory(); };
+            Get<CheckBox>("LocalOnly").Checked += delegate { ForgetTurns(); Refresh(); };
+            Get<CheckBox>("LocalOnly").Unchecked += delegate { Refresh(); };
+            var commands = Get<ComboBox>("QuickCommands");
+            commands.SelectionChanged += delegate {
+                var item = commands.SelectedItem as ComboBoxItem;
+                if (item == null || item.Tag == null) return;
+                input.Text = (string)item.Tag;
+                commands.SelectedIndex = 0;
+                input.Focus();
+                input.CaretIndex = input.Text.Length;
+            };
             memory.Checked += delegate { Refresh(); };
             memory.Unchecked += delegate { ForgetTurns(); Refresh(); };
             Btn("Library").Click += delegate {
@@ -191,6 +203,7 @@ namespace Freefall
             };
             mode.SelectionChanged += delegate {
                 partners.UnselectAll();
+                Get<CheckBox>("Navigation").IsChecked = false;
                 if (Background) shareOne.IsChecked = true;
                 if (Drive) shareOne.IsChecked = false;
                 Get<CheckBox>("Vision").IsChecked = false;
@@ -459,14 +472,20 @@ namespace Freefall
             Btn("Start").Content = Realtime ? "启动 Live" : Background ? "后台执行" : Drive ? "请求控制" :
                 Guide ? "开始指导" : Demo ? "试用演示  ↵" : "开始预演  ↵";
             bool editable = !saving && !speech.Active;
-            memory.IsEnabled = editable && !Demo && !Cloud;
+            Visible("ExecutionOptions", !Realtime && !Guide);
+            Visible("QuickCommands", LocalOnly);
+            Visible("Smart", (Drive || Background) && !LocalOnly && !Demo);
+            Visible("Navigation", Background && !Realtime);
+            Get<StackPanel>("ExecutionOptions").IsEnabled = editable;
+            memory.IsEnabled = editable && !Demo && !Cloud && !LocalOnly;
             Btn("NewChat").IsEnabled = editable;
-            models.IsEnabled = editable;
-            secret.IsEnabled = !Demo && editable && !Cloud;
-            Get<DockPanel>("Vault").IsEnabled = !Demo && editable && !Cloud;
+            models.IsEnabled = editable && !LocalOnly;
+            secret.IsEnabled = !Demo && editable && !Cloud && !LocalOnly;
+            Get<DockPanel>("Vault").IsEnabled = !Demo && editable && !Cloud && !LocalOnly;
             mode.IsEnabled = editable && input.Text != replay;
             for (int i = 1; i < mode.Items.Count; i++)
-                ((ComboBoxItem)mode.Items[i]).IsEnabled = !Demo || IsRealtime((Mode)i);
+                ((ComboBoxItem)mode.Items[i]).IsEnabled = LocalOnly ? (Mode)i == Mode.Drive || (Mode)i == Mode.Background :
+                    !Demo || IsRealtime((Mode)i);
             Get<CheckBox>("AutoSend").IsEnabled = !Demo && editable;
             windows.IsEnabled = editable;
             recent.IsEnabled = editable;
@@ -487,9 +506,11 @@ namespace Freefall
                 (!Background || Private) &&
                 (!workspace || (selected.Length >= 2 && selected.Length <= windowLimit)) &&
                 (Realtime ? Cloud || (Guide && !Demo && !String.IsNullOrWhiteSpace(models.Text)) :
-                 Demo || (!String.IsNullOrWhiteSpace(input.Text) && !String.IsNullOrWhiteSpace(models.Text)));
+                 Demo || (!String.IsNullOrWhiteSpace(input.Text) && (LocalOnly || !String.IsNullOrWhiteSpace(models.Text))));
             string scope = Private ? "所选窗口（支持移动和缩放）" : "鼠标所在的整个屏幕";
-            Get<TextBlock>("Disclosure").Text = Realtime && Background ?
+            Get<TextBlock>("Disclosure").Text = LocalOnly ?
+                "仅在本地解析指令并截取" + scope + "。不调用模型。无法识别时停止，实际操作仍需授权。" :
+                Realtime && Background ?
                 (Cloud ? LiveModel + " · 持续发送麦克风原声、当前窗口画面和控件信息。新窗口需要单独授权。" +
                     (workspace ? "按上方编号切换，每次切换需授权。" : "") +
                     (Demo ? "选择规划模型后可委派任务。" : "复杂任务经授权后交给 " + models.Text + "。") +
@@ -590,12 +611,15 @@ namespace Freefall
                 shared = SelectedWindows();
                 activeWindow = 0;
                 var request = new { text = Demo ? "Demo" : input.Text.Trim(), provider = models.Text.Trim(),
-                                    memory = Memory, history = Memory && history != null ? history.Request(mode.SelectedIndex) : null,
+                                    local_only = LocalOnly,
+                                    smart = !Realtime && !LocalOnly && (Drive || Background) && Get<CheckBox>("Smart").IsChecked == true,
+                                    navigation = !Realtime && Background && Get<CheckBox>("Navigation").IsChecked == true,
+                                    memory = Memory && !LocalOnly, history = !LocalOnly && Memory && history != null ? history.Request(mode.SelectedIndex) : null,
                                     @private = Private, window = Private ? shared[0].Tag : null,
                                     partners = shared.Skip(1).Select(i => i.Tag).ToArray(),
                                     background = Background, uia = Private && (!Demo || Cloud),
                                     saved = !Demo && Get<CheckBox>("Saved").IsChecked == true,
-                                    key = Cloud ? "" : secret.Password, live = Drive, guide = Guide,
+                                    key = Cloud || LocalOnly ? "" : secret.Password, live = Drive, guide = Guide,
                                     archive, long_memory = remember, replay = !Realtime && input.Text == replay,
                                     live_drive = SelectedMode == Mode.LiveDrive,
                                     vision = Cloud && !Demo && Get<CheckBox>("Vision").IsChecked == true,
@@ -650,6 +674,7 @@ namespace Freefall
                 Visible("Consent", false);
                 Visible("Stop", false);
                 Visible("Editor", true);
+                Get<CheckBox>("Navigation").IsChecked = false;
                 if (Realtime || !Guide) SelectedMode = Realtime && !Demo ? Mode.Guide : Mode.Preview;
                 Refresh();
                 string result = stopping ? "任务已停止" : speechError ?? outcome;

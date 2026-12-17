@@ -1,0 +1,363 @@
+"""Windows desktop actions. Local requests enter the same gate as a planner turn."""
+
+import asyncio
+import base64
+import json
+import os
+import subprocess
+import sys
+import time
+from io import BytesIO
+from pathlib import Path
+
+from . import instant
+from .act.mapping import Mapping
+from .brain import Brain, RunResult
+from .commands import Command, parse_line
+from .open_links import instant_link, link_error
+from .safety import SafetyGate, Verdict
+
+
+def relative_tab(elements, direction):
+    groups = {}
+    for n, element in elements.items():
+        if element.get("role") == "AXTab" and element.get("enabled", True):
+            groups.setdefault(element.get("container"), []).append((n, element))
+    candidates = [items for items in groups.values() if len(items) > 1]
+    if len(candidates) != 1:
+        raise ValueError("无法确定唯一的标签组，请按名称指定目标标签")
+    tabs = candidates[0]
+    selected = [i for i, (_, e) in enumerate(tabs) if e.get("selected") is True]
+    if len(selected) != 1:
+        raise ValueError("无法确定唯一的标签组，请按名称指定目标标签")
+    index, item = tabs[(selected[0] + direction) % len(tabs)]
+    if "press" not in item.get("actions", ()):
+        raise ValueError("此标签不支持后台切换")
+    return index
+
+
+def background_plan(intent, elements, width, height):
+    """Bind direct text and key actions to the current UIA snapshot."""
+    from .window_session import BackgroundInput
+
+    keys = frozenset(intent.keys)
+    if keys in ({"control", "tab"}, {"control", "shift", "tab"}):
+        index = relative_tab(elements, -1 if "shift" in keys else 1)
+        return [f"press #{index}"]
+    if len(keys) > 1 and keys not in BackgroundInput.selection_keys:
+        raise ValueError("该组合键仅支持前台控制")
+    edits = [n for n, el in elements.items() if el.get("enabled") is True and "focus" in el.get("actions", ())]
+    if len(edits) != 1:
+        raise ValueError("需要唯一可用的普通 Windows 文本框，请明确指定目标")
+    return [f"focus #{edits[0]}", *instant.plan(intent, width, height)]
+
+
+class LocalRequests:
+    """Keep a single completed scroll, scoped to its window/display and mode."""
+
+    def __init__(self):
+        self.last = None
+        self.scope = None
+
+    def record(self, scope, now, dx, dy):
+        self.scope, self.last = scope, (now, dx, dy)
+
+    def match(self, text, scope, now, app=None):
+        last = self.last if scope == self.scope else None
+        intent = instant.match(text, now=now, last_scroll=last, app=app, platform="windows")
+        if intent is not None:
+            return intent
+        # Reuse the wire parser for explicit screenshot rectangles. No raw batches.
+        if text.isprintable() and (cmd := parse_line(text)) and isinstance(cmd, Command) and cmd.verb == "copy":
+            return cmd
+        return None
+
+    def route(self, args):
+        scope = self.scope if self.scope and (self.scope[0], self.scope[2]) == (args.window, args.live) else None
+        now = time.monotonic()
+
+        def target_app():
+            if os.name != "nt":
+                return None
+            import win32gui
+            from .desktop_library import application
+            from .window_session import identity
+
+            try:
+                target = args.window or identity(win32gui.GetForegroundWindow())
+                return Path(application(target)).name
+            except Exception:
+                return None
+
+        return self.match(args.text, scope, now, target_app)
+
+    async def run(self, args, brain, display):
+        from .capture.displays import cursor_position
+
+        scope = (args.window, display, args.live)
+        try:
+            async with asyncio.timeout(brain.cfg.max_seconds):
+                frame = await brain.ring.wait_first(timeout=5)
+                if frame is None:
+                    return RunResult("error", error="无法取得当前画面")
+                intent = args.instant
+                if isinstance(intent, instant.Intent) and intent.kind == "repeat":
+                    if self.match(args.text, scope, time.monotonic()) != intent:
+                        return RunResult("error", error="上一次滚动已过期或目标发生变化")
+                if args.background and isinstance(intent, instant.Intent) and intent.kind in ("press", "type"):
+                    table = await brain.elements.wait_for(frame.seq, frame.width, frame.height) if brain.elements else None
+                    if not table or table.truncated:
+                        raise ValueError("无法取得完整的窗口控件列表")
+                    lines = background_plan(intent, table.elements, frame.width, frame.height)
+                elif isinstance(intent, Command):
+                    lines = [intent.raw]
+                else:
+                    pointer = None
+                    if intent.kind in ("click", "scroll", "repeat"):
+                        pointer = Mapping.for_frame(frame).to_shot(*cursor_position())
+                    lines = instant.plan(intent, frame.width, frame.height, pointer)
+                await brain.raw(lines)
+        except (ValueError, TimeoutError) as exc:
+            return RunResult("error", error=str(exc) or "即时指令超时")
+        timings = brain.timings
+        for t in timings:
+            if t.extra.get("error") or t.extra.get("verdict") != "allow":
+                return RunResult("stopped", error=t.extra.get("error") or "操作未获授权")
+        if len(timings) != len(lines) or brain.killswitch.stopped or brain.interrupted.is_set():
+            return RunResult("stopped", error="即时指令已中断")
+        cmd = parse_line(lines[-1], elements=brain.elements.latest if brain.elements else None)
+        if not isinstance(cmd, Command):
+            return RunResult("error", error="无法核验本地操作")
+        if cmd.verb == "scroll":
+            self.record(scope, time.monotonic(), cmd.args["dx"], cmd.args["dy"])
+        prefix = "已发送本地指令" if args.live else "本地预演"
+        return RunResult("done", f"{prefix} · {cmd.verb}", commands=len(lines), timings=timings)
+
+
+def registered_target(name):
+    """Only local user folders and App Paths registrations. No PATH, shell strings or arguments."""
+    import pywintypes
+    import winreg
+    from win32com.shell import shell, shellcon
+
+    folder = next((getattr(shellcon, key) for key in dir(shellcon)
+                   if key.startswith("FOLDERID_") and key.removeprefix("FOLDERID_").casefold() == name.casefold()), None)
+    if folder:
+        try:
+            path = Path(shell.SHGetKnownFolderPath(folder, 0, None)).resolve(strict=True)
+            if path.is_relative_to(Path.home().resolve()) and path.is_dir():
+                return "folder", str(path)
+        except (OSError, RuntimeError, pywintypes.com_error):
+            pass
+    path = Path.home() / name
+    if path.is_dir() and path.resolve().is_relative_to(Path.home().resolve()):
+        return "folder", str(path.resolve())
+    exe = name if name.casefold().endswith(".exe") else name + ".exe"
+    for hive in (winreg.HKEY_CURRENT_USER, winreg.HKEY_LOCAL_MACHINE):
+        try:
+            with winreg.OpenKey(hive, r"Software\Microsoft\Windows\CurrentVersion\App Paths" + "\\" + exe) as key:
+                raw, kind = winreg.QueryValueEx(key, None)
+        except OSError:
+            continue
+        if kind not in (winreg.REG_SZ, winreg.REG_EXPAND_SZ):
+            continue
+        path = Path(os.path.expandvars(raw.strip('"')))
+        if (path.is_absolute() and not path.drive.startswith("\\") and path.name.casefold() == exe.casefold()
+                and path.is_file() and not path.resolve().drive.startswith("\\")):
+            return "app", str(path.resolve())
+    from .desktop_catalog import choose
+
+    # Shell extensions may hang. A single lookup must fit well inside
+    # the desktop confirmation deadline, even for an unavailable provider.
+    try:
+        helper = subprocess.run(
+            [sys.executable, "-I", "-B", "-X", "utf8", "-m", "freefall.desktop_catalog"],
+            input=json.dumps(name), capture_output=True, text=True, encoding="utf-8",
+            creationflags=subprocess.CREATE_NO_WINDOW, timeout=4, check=True,
+        )
+        entries = json.loads(helper.stdout)
+    except (subprocess.SubprocessError, OSError, json.JSONDecodeError) as exc:
+        raise ValueError("无法读取本机应用列表") from exc
+    return choose(entries, name)
+
+
+def resolve_target(name, lookup=registered_target):
+    name = name.strip()
+    if not name or not name.isprintable():
+        raise ValueError("无效的目标")
+    link = instant_link(name)
+    if link:
+        if error := link_error(link):
+            raise ValueError(error)
+        return "link", link
+    if name in (".", "..") or any(c in name for c in '/\\:"<>|*?'):
+        raise ValueError("只接受注册应用名、用户文件夹名或网页地址")
+    target = lookup(name)
+    if target is None:
+        raise ValueError("未找到匹配的已注册应用或用户文件夹")
+    return target
+
+
+def write_picture(png):
+    import win32clipboard
+    import win32con
+    from PIL import Image
+
+    with Image.open(BytesIO(png)) as image:
+        data = BytesIO()
+        image.convert("RGB").save(data, "BMP")
+    # CF_DIB begins after the BITMAPFILEHEADER.
+    header_bytes = 14
+    import win32gui
+
+    # Supply a real owner when replacing clipboard contents, without
+    # activating a window or borrowing another application's handle.
+    owner = win32gui.CreateWindowEx(0, "STATIC", "", 0, 0, 0, 0, 0, win32con.HWND_MESSAGE, 0, 0, None)
+    try:
+        win32clipboard.OpenClipboard(owner)
+        try:
+            win32clipboard.EmptyClipboard()
+            win32clipboard.SetClipboardData(win32con.CF_DIB, data.getvalue()[header_bytes:])
+        finally:
+            win32clipboard.CloseClipboard()
+    finally:
+        win32gui.DestroyWindow(owner)
+
+
+class SystemActions:
+    def __init__(self, private):
+        self.private = private
+        self.pending = None
+
+    def resolve(self, name):
+        if self.private:
+            raise ValueError("单窗口任务不能打开外部目标")
+        return resolve_target(name)
+
+    def describe(self, cmd):
+        if cmd.verb == "open":
+            name = cmd.args["text"]
+            kind, value = self.resolve(name)
+            self.pending = name, kind, value
+            return f"将交给 Windows 打开以下目标，可能切换前台窗口。\n{value}\n"
+        if cmd.verb == "copy":
+            return "将截取已共享画面中的指定区域，覆盖系统剪贴板。\n"
+        return ""
+
+    def execute(self, cmd, frame, live):
+        if cmd.verb == "open":
+            if not live:
+                self.resolve(cmd.args["text"])
+                return
+            approved, self.pending = self.pending, None
+            if not approved or approved[0] != cmd.args["text"] or self.private:
+                raise ValueError("打开目标已变化")
+            _, kind, value = approved
+            if kind in ("app", "folder") and Path(value).resolve(strict=True) != Path(value):
+                raise ValueError("打开目标已变化")
+            if kind == "app":
+                subprocess.Popen([value], cwd=str(Path(value).parent))
+            else:
+                os.startfile(value)
+        elif cmd.verb == "copy":
+            from .server.dispatch import crop_png
+
+            picture = crop_png(frame, cmd.args)
+            if picture is None:
+                raise ValueError("截图范围无效")
+            if live:
+                write_picture(base64.b64decode(picture["png"]))
+
+
+class DesktopDecider:
+    """Serialize auxiliary vision calls. The gate and brain bound their total wait."""
+
+    def __init__(self, decider):
+        self.decider = decider
+        self.name = decider.name
+        self.lock = asyncio.Lock()
+
+    async def decide(self, questions, **kwargs):
+        async with self.lock:
+            return await self.decider.decide(questions, **kwargs)
+
+
+class DesktopGate(SafetyGate):
+    """A task can grant navigation inside its selected window, never arbitrary input."""
+
+    def __init__(self, *args, navigation=False, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.navigation = navigation
+
+    async def assess(self, cmd, frame=None, context="", **kwargs):
+        result = await super().assess(cmd, frame, context, **kwargs)
+        if result.action == "deny" or not self.live:
+            return result
+        if cmd.verb in {"copy", "open", "el_focus"}:
+            return Verdict("confirm", "需要明确授权")
+        if self.navigation and self.needs_risk_check(cmd, kwargs.get("held", ())):
+            el = cmd.args.get("element", {})
+            navigation = (
+                cmd.verb == "el_press" and el.get("pattern") == "select" and el.get("role") == "AXTab"
+                and el.get("enabled") is True and el.get("title") and el.get("named") is True
+                and not el.get("dialog") and not el.get("layer")
+                and not self.held and not kwargs.get("held")
+            )
+            if result.action == "allow" and (not navigation or result.backend != getattr(self.decider, "name", None)):
+                return Verdict("confirm", "超出本次窗口导航授权")
+        return result
+
+
+class DesktopBrain(Brain):
+    """Drop the rest of a stale plan. A new observation can authorize a new plan."""
+
+    last_edit = None
+    _needs_observation = False
+
+    async def _turn(self, turn):
+        self._needs_observation = False
+        return await super()._turn(turn)
+
+    def _repeats(self, cmd):
+        repeated = super()._repeats(cmd)
+        if repeated and self.cfg.background:
+            # A skipped prerequisite invalidates the rest of this batch too.
+            self._refused_turn = True
+        return repeated
+
+    async def _dispatch(self, cmd, timing, frame, assessment=None, plan=None):
+        await super()._dispatch(cmd, timing, frame, assessment, plan)
+        if timing.extra.get("injected"):
+            self.last_edit = cmd if cmd.verb == "el_type" else None
+            if cmd.verb == "open":
+                self._needs_observation = True
+                self.feedback.append("An external target was opened. Recheck the foreground window before any input.")
+            if self.last_edit and self.elements.verified == cmd:
+                self.feedback.append(f"#{cmd.args['el']} readback_verified: field matches the approved text.")
+
+    def refuses(self, cmd):
+        if self.last_edit and cmd.verb == "el_type" and all(
+            cmd.args[key] == self.last_edit.args[key] for key in ("element", "text")
+        ):
+            self.killswitch.trigger("duplicate field replacement stopped")
+            return True
+        if self._needs_observation and not self._releasing:
+            self._refused_turn = True
+            return True
+        return super().refuses(cmd)
+
+    stale_replans = 0
+    max_stale_replans = 2
+
+    def _action_failed(self, cmd, error):
+        if (error == "stale_target" and self.cfg.background and self.stale_replans < self.max_stale_replans
+                and not self.killswitch.stopped):
+            self.stale_replans += 1
+            self._refused_turn = True
+            self._done_summary = None
+            if self.elements:
+                self.elements.clear()
+            self.feedback.append("Target changed before dispatch. Review fresh controls. Never retry by pixel.")
+            self.print("控件已变化，已放弃原计划的后续步骤，正在重新定位。")
+            return
+        super()._action_failed(cmd, error)

@@ -743,7 +743,12 @@ async def _run_async(args, cfg: Config, *, desktop=None) -> int:
     out(f"freefall {__version__} | mode={mode} | session {tele.session_id}")
 
     streaming = getattr(args, "live_model", "") if desktop is not None else ""
-    if streaming:
+    local_request = desktop is not None and getattr(args, "instant", None) is not None
+    if local_request:
+        from .server.session import NoModel
+
+        provider = NoModel()
+    elif streaming:
         from .live import make_backend as make_live_backend
 
         provider = make_live_backend(streaming, cfg, silence_ms=cfg.live_silence_ms)
@@ -754,6 +759,10 @@ async def _run_async(args, cfg: Config, *, desktop=None) -> int:
         out(f"decider {decider_spec}: key missing, using offline 'local' decider")
         decider_spec = "local"
     decider = get_decider(decider_spec, cfg)
+    if desktop and args.smart and not local_request:
+        from .desktop_actions import DesktopDecider
+
+        decider = DesktopDecider(decider)
     out(f"provider={provider.name} decider={getattr(decider, 'name', decider_spec)}")
     tele.event(
         "session",
@@ -826,8 +835,19 @@ async def _run_async(args, cfg: Config, *, desktop=None) -> int:
     )
     capturer.start()
 
-    gate = SafetyGate(
+    gate_type = SafetyGate
+    gate_options = {}
+    if desktop is not None:
+        from .desktop_actions import DesktopBrain, DesktopGate
+
+        gate_type = DesktopGate
+        gate_options["navigation"] = args.navigation
+        executor.system_actions = desktop.system_actions
+        executor.current_frame = ring.newest
+
+    gate = gate_type(
         decider,
+        **gate_options,
         threshold=cfg.risk_threshold,
         timeout_s=cfg.risk_timeout_s,
         mode=cfg.risk_check,
@@ -878,23 +898,29 @@ async def _run_async(args, cfg: Config, *, desktop=None) -> int:
         brain = LiveBrain(**brain_options)
         desktop.session.planning = brain
     else:
-        brain = Brain(**brain_options)
-    if desktop is not None:
+        brain = DesktopBrain(**brain_options) if desktop is not None else Brain(**brain_options)
+    if desktop is not None and not local_request and not guide and not streaming:
+        brain.hints.append("copy X Y W H copies a rectangle of this screenshot to the Windows clipboard after confirmation.")
+        if window is None:
+            brain.hints.append(
+                'Use open "Name" for a registered Windows app, user folder or HTTP(S) URL. '
+                'Never type shell commands. Wait for a fresh frame before the next operation.'
+            )
+    if desktop is not None and not local_request:
         desktop.restore(args, cfg, display, provider, brain)
 
     if background:
-        from .brain.prompt import BACKGROUND_HINT
-
-        brain.hints.append(BACKGROUND_HINT)
         brain.hints.append(
             "One Windows window only. Use single left clicks on standard buttons or edit fields. "
-            "Click a plain edit before typing. No modifier shortcuts, dragging or window management."
+            "In a standard Edit you can double click a word or drag to select text within the field. "
+            "Use ctrl+a after targeting an Edit. No system shortcuts, open or cross-window dragging."
         )
         if controls:
             brain.hints.append(
                 "Prefer press #N for buttons, toggles, selections or expandable items. "
                 "Use type #N for a writable edit. It replaces the entire field. "
-                "Focus changes are unavailable. Never retry a stale element with a guessed pixel click."
+                "focus #N targets a standard Edit locally without switching foreground windows. "
+                "Never retry a stale element with a guessed pixel click."
             )
 
     monitor = None
@@ -957,6 +983,7 @@ async def _run_async(args, cfg: Config, *, desktop=None) -> int:
                     if await capturer.ring.wait_first(timeout=5) is None:
                         raise RuntimeError("无法获得目标窗口的画面")
                     session.ring = capturer.ring
+                    executor.current_frame = session.ring.newest
                     desktop.active_window = index
                     desktop.send(dict(type="scope", window=index))
                     brain_options.update(ring=capturer.ring, executor=executor, elements=desktop.controls)
@@ -999,7 +1026,10 @@ async def _run_async(args, cfg: Config, *, desktop=None) -> int:
         request = tasks.add(task_text, activate=True)
         brain.note_task_id = request.id
         out(f"task: {task_text}")
-        result = await brain.run(task_text)
+        if local_request:
+            result = await desktop.local.run(args, brain, display)
+        else:
+            result = await brain.run(task_text)
     except KeyboardInterrupt:
         killswitch.trigger("Ctrl+C")
         raise

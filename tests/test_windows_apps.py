@@ -136,7 +136,10 @@ def test_browser_accessible_page(browser):
                 key = "probe:" + str(draft["n"])
                 assert send("el_type", anchor=key, text="临时草稿").get("verified")
                 assert "临时草稿" in send("read_text", anchor=key)["text"]
+                from freefall.desktop_actions import relative_tab
+
                 other = next(r for r in rows if r["title"] == "NextProbe")
+                assert relative_tab({r["n"]: r for r in rows}, 1) == other["n"]
                 assert other["selected"] is False and "press" in other["actions"]
                 assert send("el_press", anchor="probe:" + str(other["n"])).get("ok")
                 rows = read(send, hwnd)

@@ -28,6 +28,7 @@ namespace Freefall
 
         // Translate standard UIA ControlType metadata to the shared element schema.
         static readonly Dictionary<ControlType, string> roles = new Dictionary<ControlType, string> {
+            { ControlType.Menu, "AXMenu" }, { ControlType.Window, "AXWindow" },
             { ControlType.Button, "AXButton" }, { ControlType.CheckBox, "AXCheckBox" },
             { ControlType.RadioButton, "AXRadioButton" }, { ControlType.Edit, "AXTextField" },
             { ControlType.ComboBox, "AXComboBox" }, { ControlType.Hyperlink, "AXLink" },
@@ -57,6 +58,7 @@ namespace Freefall
             cache.Add(AutomationElement.IsPasswordProperty);
             cache.Add(AutomationElement.IsOffscreenProperty);
             cache.Add(AutomationElement.ControlTypeProperty);
+            cache.Add(AutomationElement.ClassNameProperty);
             cache.Add(AutomationElement.BoundingRectangleProperty);
             cache.Add(AutomationElement.NameProperty);
             cache.Add(AutomationElement.AutomationIdProperty);
@@ -80,7 +82,7 @@ namespace Freefall
             public AutomationElement Node;
             public int[] Runtime;
             public ControlType Kind;
-            public string Name, Role, Id;
+            public string Name, Role, Id, Dialog, Layer;
             public AutomationPattern Press;
             public bool Writable, Readable;
             public bool? Selected;
@@ -198,7 +200,14 @@ namespace Freefall
             }
             // Breadth-first with independent caps on visited providers and results.
             var clock = Stopwatch.StartNew();
+            int container = 0;
+            // Leave room for the RPC envelope in desktop.MAX_LINE. Count
+            // encoded rows incrementally, including JSON escaping.
+            const int maxRowsBytes = 120 * 1024;
+            var json = new JavaScriptSerializer();
+            int bytes = Encoding.UTF8.GetByteCount(json.Serialize(rows));
             while (nodes.Count > 0 && rows.Count < limit && visited < limit * 4 && clock.ElapsedMilliseconds < 1200) {
+                container++;
                 var entry = nodes.Dequeue();
                 var parent = entry.Item1;
                 var owner = entry.Item2;
@@ -214,27 +223,43 @@ namespace Freefall
                         // each HWND boundary once. Virtual descendants inherit it.
                         if (info.NativeWindowHandle != 0 && GetAncestor(new IntPtr(info.NativeWindowHandle), 2) != handle) continue;
                         Target t = Inspect(node, root);
-                        nodes.Enqueue(Tuple.Create(node, t != null && t.Name.Length > 0 ? t : owner));
+                        if (t != null) {
+                            t.Dialog = t.Kind == ControlType.Window ? t.Name : owner == null ? null : owner.Dialog;
+                            t.Layer = t.Kind == ControlType.Window ? "dialog" : t.Kind == ControlType.Menu ? "menu" :
+                                owner == null ? null : owner.Layer;
+                        }
+                        nodes.Enqueue(Tuple.Create(node, t != null && (t.Name.Length > 0 || t.Layer != null) ? t : owner));
                         if (t == null) continue;
                         if (t.Kind == ControlType.Text && t.Press == null && !t.Writable && owner != null &&
                             owner.Name == t.Name && owner.Box.Contains(t.Box)) continue;
                         int n = rows.Count + 1;
-                        targets.Add(table + ":" + n, t);
                         var actions = new List<string>();
                         if (t.Press != null) actions.Add("press");
                         if (t.Writable) actions.Add("type");
+                        if (t.Writable && t.Kind == ControlType.Edit && info.NativeWindowHandle != 0 &&
+                            String.Equals(info.ClassName, "Edit", StringComparison.OrdinalIgnoreCase))
+                            actions.Add("focus");
+                        string pattern = t.Press == SelectionItemPattern.Pattern ? "select" :
+                            t.Press == ExpandCollapsePattern.Pattern ? "expand" :
+                            t.Press == TogglePattern.Pattern ? "toggle" : t.Press == InvokePattern.Pattern ? "invoke" : null;
                         string label = String.IsNullOrWhiteSpace(t.Name) ? t.Id : t.Name;
                         string role = office != null && office.IsSheet && t.Kind == ControlType.DataItem && t.Writable ? "AXCell" : t.Role;
-                        rows.Add(new { n, role, actions, selected = t.Selected, readable = t.Readable,
+                        var row = new { n, role, actions, selected = t.Selected, readable = t.Readable,
+                            container, pattern, named = !String.IsNullOrWhiteSpace(t.Name), layer = t.Layer,
+                            dialog = t.Dialog == null ? null : t.Dialog.Substring(0, Math.Min(96, t.Dialog.Length)),
                             ancestor = owner == null ? "" : owner.Name.Substring(0, Math.Min(96, owner.Name.Length)),
                             title = label.Substring(0, Math.Min(96, label.Length)),
                             enabled = info.IsEnabled, x = t.Box.Left-root.Left, y = t.Box.Top-root.Top,
-                            w = t.Box.Width, h = t.Box.Height });
+                            w = t.Box.Width, h = t.Box.Height };
+                        bytes += 1 + Encoding.UTF8.GetByteCount(json.Serialize(row));
+                        if (bytes > maxRowsBytes) return new { elements = rows, truncated = true };
+                        rows.Add(row);
+                        targets.Add(table + ":" + n, t);
                     }
                 } catch (ElementNotAvailableException) { }
                   catch (COMException) { }
             }
-            return new { elements = rows };
+            return new { elements = rows, truncated = nodes.Count > 0 || rows.Count >= limit };
         }
 
         object Track(Map request, Rect root)
@@ -252,6 +277,18 @@ namespace Freefall
             return new { offsets, bounds = new[] { root.Left, root.Top, root.Width, root.Height } };
         }
 
+        // Poll a state change once per dispatched operation. A missing
+        // acknowledgement must not be interpreted as permission to reissue it.
+        static object VerifyChange(Func<bool> matches, string error)
+        {
+            var timer = Stopwatch.StartNew();
+            do {
+                if (matches()) return new { ok = true, verified = true };
+                Thread.Sleep(ReadbackPollMs);
+            } while (timer.ElapsedMilliseconds < ReadbackMs);
+            return new { error };
+        }
+
         object Action(Map request, string op, Rect root)
         {
             string id = (string)request["anchor"];
@@ -265,6 +302,7 @@ namespace Freefall
             if (root != original || t == null || !id.StartsWith(table + ":", StringComparison.Ordinal) ||
                 t.Box != targets[id].Box || !t.Node.Current.IsEnabled) return new { error = "stale_target" };
             if (op == "validate") return new { ok = true };
+            if (op == "el_press" && t.Selected != targets[id].Selected) return new { error = "stale_target" };
             if ((op == "el_type" && !t.Writable) || (op == "el_press" && t.Press == null))
                 return new { error = "unsupported_pattern" };
             if (op == "el_type" && office != null && office.IsSheet && t.Kind == ControlType.DataItem) {
@@ -278,7 +316,7 @@ namespace Freefall
             if (info.NativeWindowHandle != 0 &&
                 ((op == "el_press" && (t.Kind == ControlType.Button || t.Kind == ControlType.CheckBox)
                     && String.Equals(info.ClassName, "Button", StringComparison.OrdinalIgnoreCase)) ||
-                 (op == "el_type" && t.Kind == ControlType.Edit
+                 ((op == "el_type" || op == "el_focus") && t.Writable && t.Kind == ControlType.Edit
                     && String.Equals(info.ClassName, "Edit", StringComparison.OrdinalIgnoreCase))))
                 return new { hwnd = info.NativeWindowHandle,
                     bounds = new[] { t.Box.Left, t.Box.Top, t.Box.Right, t.Box.Bottom } };
@@ -308,23 +346,25 @@ namespace Freefall
                 } while (elapsed.ElapsedMilliseconds < ReadbackMs);
                 return new { error = "unverified_value" };
             } else if (op == "el_press" && t.Node.TryGetCurrentPattern(t.Press, out pattern)) {
-                if (pattern is TogglePattern) ((TogglePattern)pattern).Toggle();
+                if (pattern is TogglePattern) {
+                    var toggle = (TogglePattern)pattern;
+                    var before = toggle.Current.ToggleState;
+                    toggle.Toggle();
+                    return VerifyChange(() => toggle.Current.ToggleState != before, "unverified_toggle");
+                }
                 else if (pattern is SelectionItemPattern) {
                     var item = (SelectionItemPattern)pattern;
                     item.Select();
-                    var timer = Stopwatch.StartNew();
-                    do {
-                        if (item.Current.IsSelected) return new { ok = true, verified = true };
-                        Thread.Sleep(ReadbackPollMs);
-                    } while (timer.ElapsedMilliseconds < ReadbackMs);
-                    return new { error = "unverified_selection" };
+                    return VerifyChange(() => item.Current.IsSelected, "unverified_selection");
                 }
                 else if (pattern is InvokePattern) ((InvokePattern)pattern).Invoke();
                 else if (pattern is ExpandCollapsePattern) {
                     var p = (ExpandCollapsePattern)pattern;
-                    if (p.Current.ExpandCollapseState == ExpandCollapseState.Collapsed) p.Expand();
-                    else if (p.Current.ExpandCollapseState == ExpandCollapseState.Expanded) p.Collapse();
+                    var before = p.Current.ExpandCollapseState;
+                    if (before == ExpandCollapseState.Collapsed) p.Expand();
+                    else if (before == ExpandCollapseState.Expanded) p.Collapse();
                     else return new { error = "unsupported_pattern" };
+                    return VerifyChange(() => p.Current.ExpandCollapseState != before, "unverified_expansion");
                 } else return new { error = "unsupported_pattern" };
             } else return new { error = "use type #N or press #N without moving focus" };
             return new { ok = true };

@@ -59,18 +59,25 @@ class Controls(ElementStore):
                 for key, scale in (("x", sx), ("w", sx), ("y", sy), ("h", sy)):
                     row[key] = round(item[key] * scale)
                 rows.append(row)
-            table = parse_table(dict(table=token, frame_seq=seq, frame=[width, height], elements=rows))
+            table = parse_table(dict(
+                table=token, frame_seq=seq, frame=[width, height], elements=rows,
+                truncated=result.get("truncated") is True or len(result["elements"]) > MAX_ELEMENTS,
+            ))
             for row in rows:
                 el = table.get(row["n"])
                 if el is None:
                     continue
-                for attr in ("selected", "readable"):
+                for attr in ("selected", "readable", "enabled", "named"):
                     if type(row.get(attr)) is bool:
                         el[attr] = row[attr]
                 if row.get("edit") in ("cells", "word", "slide"):
                     el["edit"] = row["edit"]
+                if row.get("pattern") in ("select", "expand", "toggle", "invoke"):
+                    el["pattern"] = row["pattern"]
+                if type(row.get("container")) is int:
+                    el["container"] = row["container"]
                 if "actions" in row:
-                    el["actions"] = [op for op in ("press", "type") if op in row["actions"]]
+                    el["actions"] = [op for op in ("press", "type", "focus") if op in row["actions"]]
             self.put(table)
             return table
 
@@ -116,6 +123,8 @@ class Controls(ElementStore):
                 self.apply_native(cmd, result["hwnd"], result["bounds"])
             except Exception:
                 return "native_control_unavailable"
+            if cmd.verb == "el_type":
+                self.verified = cmd
             return None
         if result.get("ok") is not True:
             return "unconfirmed_action"

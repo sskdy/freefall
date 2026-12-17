@@ -3,7 +3,7 @@
 import asyncio
 import json
 
-from .brain import Brain
+from .desktop_actions import DesktopBrain
 from .providers.base import Message
 from .safety import KillSwitch
 from .tasks import TaskStore
@@ -34,11 +34,10 @@ def workflow(text, steps, active, windows):
     return steps
 
 
-class ControlPlanner(Brain):
+class ControlPlanner(DesktopBrain):
     """A delegate has a narrower command set than a normal background session."""
 
     allowed = frozenset({"el_press", "el_type", "wait", "note", "say", "done"})
-    last_edit = None
     memory_context = ""
     previous = ()
     vision = False
@@ -60,19 +59,7 @@ the requested value. Never repeat it to check it. Use say "question" if blocked.
         images = list(frames[-1:]) if self.vision else []
         return [Message("system", self.instructions), Message("user", json.dumps(state, ensure_ascii=False))], images
 
-    async def _dispatch(self, cmd, timing, frame, assessment=None, plan=None):
-        await super()._dispatch(cmd, timing, frame, assessment, plan)
-        if timing.extra.get("injected"):
-            self.last_edit = cmd if cmd.verb == "el_type" else None
-            if self.last_edit and self.elements.verified == cmd:
-                self.feedback.append(f"#{cmd.args['el']} readback_verified: field matches the approved text.")
-
     def refuses(self, cmd):
-        if self.last_edit and cmd.verb == "el_type" and all(
-            cmd.args[key] == self.last_edit.args[key] for key in ("element", "text")
-        ):
-            self.killswitch.trigger("duplicate field replacement stopped")
-            return True
         if cmd.verb not in self.allowed:
             self.killswitch.trigger("unsupported control command")
             return True
