@@ -255,8 +255,10 @@ class Brain:
         app_notes=None,
         on_action: Callable[[ExecResult, Frame], None] | None = None,
         on_confirm: Callable[[Command, Frame], None] | None = None,
+        on_timed_action: Callable[[ExecResult, ActionTiming], None] | None = None,
     ):
         self.on_action = on_action
+        self.on_timed_action = on_timed_action
         self.on_confirm = on_confirm
         self.provider = provider
         # The user's per-app notes (app_notes.AppNotes); None = none sent.
@@ -1059,6 +1061,8 @@ class Brain:
             status += ", would ask user" if self.cfg.dry_run else ""
         self.confirmed.append(f"{cmd.as_written} ({status})")
         self._report(cmd, res.events, verdict, timing)
+        if self.on_timed_action:
+            self.on_timed_action(res, timing)
         if self.on_action:
             self.on_action(res, frame)
         if cmd.verb == "note" and res.error is None:

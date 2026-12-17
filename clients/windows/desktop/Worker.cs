@@ -8,7 +8,7 @@ using System.Collections.Generic;
 
 namespace Freefall
 {
-    // A process owns exactly one task. No socket, global service or secrets in argv.
+    // A private host handles serial requests. Helpers keep their one-shot protocol.
     sealed class Worker : IDisposable
     {
         readonly Process child = new Process();
@@ -17,7 +17,11 @@ namespace Freefall
         readonly System.Threading.SemaphoreSlim writing = new System.Threading.SemaphoreSlim(1);
         public bool Submitted { get; private set; }
 
-        public enum Request { Session, Models, Windows }
+        readonly bool host;
+        int sequence;
+        public int Sequence { get { return sequence; } }
+        public bool Reusable { get { return host && !Submitted && !child.HasExited; } }
+        public enum Request { Session, Models, Windows, Host }
 
         public Worker(Request request = Request.Session)
         {
@@ -28,6 +32,8 @@ namespace Freefall
             if (!File.Exists(python))
                 throw new FileNotFoundException("找不到 Freefall 的 Python 环境，请先按 Windows 说明构建。");
             string option = request == Request.Models ? " --models" : request == Request.Windows ? " --windows" : "";
+            host = request == Request.Host;
+            if (host) option = " --serve";
             if (request != Request.Windows) option = " --project-env" + option;
             child.StartInfo = new ProcessStartInfo(python, "-I -B -X utf8 -m freefall.desktop" + option) {
                 UseShellExecute = false, CreateNoWindow = true, WorkingDirectory = root,
@@ -43,8 +49,9 @@ namespace Freefall
         public async Task Submit(object data)
         {
             // A long request can exceed the pipe buffer while Python starts.
-            string line = json.Serialize(data);
-            await Task.Run(() => pipe.WriteLine(line));
+            if (Submitted) throw new InvalidOperationException("已有任务在执行");
+            if (host) data = new { request = data, seq = ++sequence };
+            await Write(data);
             Submitted = true;
         }
 
@@ -55,7 +62,13 @@ namespace Freefall
             catch (ObjectDisposedException) { }
         }
 
-        public async Task Reply(object data)
+        public Task Reply(object data)
+        {
+            if (host) data = new { control = data, seq = sequence };
+            return Write(data);
+        }
+
+        async Task Write(object data)
         {
             await writing.WaitAsync();
             try { await pipe.WriteLineAsync(json.Serialize(data)); }
@@ -68,6 +81,11 @@ namespace Freefall
             string line;
             while ((line = await child.StandardOutput.ReadLineAsync()) != null) {
                 var msg = json.Deserialize<Dictionary<string, object>>(line);
+                if (host && (string)msg["type"] == "end") {
+                    if ((int)msg["seq"] != sequence) throw new InvalidDataException("会话序号不一致");
+                    Submitted = false;
+                    return (int)msg["code"];
+                }
                 if (automation != null && (string)msg["type"] == "uia") await automation(msg);
                 else handle(msg);
             }

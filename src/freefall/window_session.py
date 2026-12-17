@@ -14,6 +14,7 @@ from .types import DisplayGeometry
 # Bound synchronous control queries so one unresponsive window cannot
 # indefinitely block the planner or Esc handler.
 CONTROL_TIMEOUT_MS = 150
+MAX_WINDOWS = 4  # Bound the number of windows shown together in a consent prompt.
 
 
 @dataclass(frozen=True)
@@ -45,6 +46,14 @@ class WindowTarget:
     def display(self):
         x, y, right, bottom = self.bounds
         return DisplayGeometry(self.identity.hwnd, x, y, right - x, bottom - y, 1.0)
+
+    def refreshed(self):
+        """Follow geometry, never a replacement process or a different handle."""
+        h = self.identity.hwnd
+        bounds = window_bounds(h)
+        if identity(h) != self.identity:
+            raise RuntimeError("窗口所属进程已变化，请重新选择窗口")
+        return WindowTarget(self.identity, bounds)
 
     def check(self):
         h = self.identity.hwnd
@@ -118,13 +127,35 @@ def choices():
     return windows
 
 
+def related(root, selected, options):
+    """Only offer sibling top-level windows of the same process instance."""
+    known = {item.hwnd for item in selected}
+    for item in options:
+        other = WindowId.parse(item["window"])
+        if other.hwnd not in known and (other.pid, other.started) == (root.pid, root.started):
+            known.add(other.hwnd)
+            yield item
+
+
 class BackgroundInput:
     """Targeted window messages. No SendInput, clipboard or foreground fallback."""
 
-    def __init__(self, target):
+    def __init__(self, target, source=None):
+        self.source = source
         self.target = target
         self.selected = None
         self.pressed = None
+
+    def bind_frame(self, frame):
+        if self.source is None:
+            return
+        current = self.source.target
+        if not frame or current.display != frame.display:
+            raise RuntimeError("窗口已移动，请重新定位")
+        current.check()
+        if current != self.target:
+            self.target = current
+            self.pressed = self.selected = None
 
     def validate(self, events):
         from .act.windows import VK_NAMES

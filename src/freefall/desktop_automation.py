@@ -12,7 +12,8 @@ TABLE_TTL_S = 1.0  # The control tree can change without a new screenshot.
 
 
 class Controls(ElementStore):
-    def __init__(self, rpc, display):
+    def __init__(self, rpc, display, source=None):
+        self.source = source
         super().__init__()
         self.rpc = rpc
         self.apply_native = None
@@ -20,11 +21,18 @@ class Controls(ElementStore):
         self.display = display
         self.lock = asyncio.Lock()
 
+    def for_frame(self, width, height):
+        if self.source and self.display != self.source.target.display:
+            self.clear()
+        return super().for_frame(width, height)
+
     async def wait_for(self, seq, width, height, timeout=None):
         async with self.lock:
             current = self.for_frame(width, height)
             if current is not None and current.frame_seq >= seq and time.monotonic() - current.t < TABLE_TTL_S:
                 return current
+            if self.source:
+                self.display = self.source.target.display
             d = self.display
             first = self.latest is None
             started = time.monotonic()
@@ -35,10 +43,15 @@ class Controls(ElementStore):
                 result = await self.rpc(
                     op="read", table=token, limit=MAX_ELEMENTS, bounds=[d.x, d.y, d.width_pt, d.height_pt]
                 )
+                if result.get("error") == "window_changed":
+                    self.clear()
+                    return None
                 remaining = PROVIDER_SETTLE_S - (time.monotonic() - started)
                 if not first or attempt or remaining <= 0:
                     break
                 await asyncio.sleep(remaining)
+            if self.source and self.source.target.display != d:
+                return None
             sx, sy = width / self.display.width_pt, height / self.display.height_pt
             rows = []
             for item in result["elements"][:MAX_ELEMENTS]:
@@ -49,14 +62,21 @@ class Controls(ElementStore):
             table = parse_table(dict(table=token, frame_seq=seq, frame=[width, height], elements=rows))
             for row in rows:
                 el = table.get(row["n"])
-                if el is not None and "actions" in row:
+                if el is None:
+                    continue
+                for attr in ("selected", "readable"):
+                    if type(row.get(attr)) is bool:
+                        el[attr] = row[attr]
+                if row.get("edit") in ("cells", "word", "slide"):
+                    el["edit"] = row["edit"]
+                if "actions" in row:
                     el["actions"] = [op for op in ("press", "type") if op in row["actions"]]
             self.put(table)
             return table
 
     def anchor(self, cmd):
         table, args = self.latest, cmd.args
-        if table is None:
+        if table is None or (self.source and self.source.target.display != self.display):
             return None
         if "el" in args:
             if args["table"] == table.table and table.get(args["el"]) == args["element"]:
@@ -70,7 +90,7 @@ class Controls(ElementStore):
         hits = sorted(
             (e["w"] * e["h"], n)
             for n, e in table.elements.items()
-            if e["x"] <= x < e["x"] + e["w"] and e["y"] <= y < e["y"] + e["h"]
+            if not e.get("edit") and e["x"] <= x < e["x"] + e["w"] and e["y"] <= y < e["y"] + e["h"]
         )
         if not hits or (len(hits) > 1 and hits[0][0] == hits[1][0]):
             return None
@@ -86,6 +106,8 @@ class Controls(ElementStore):
             return "unsupported_pattern"
         result = await self.rpc(op=cmd.verb, anchor=anchor, text=cmd.args.get("text", ""))
         if result.get("error"):
+            if result["error"] == "stale_target":
+                self.clear()
             return result["error"]
         if "hwnd" in result:
             if not self.apply_native or not self.anchor(cmd):

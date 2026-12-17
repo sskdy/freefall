@@ -50,7 +50,16 @@ class Capturer:
     def capture_once(self) -> Frame | None:
         t = self.clock.now()
         t0 = time.monotonic()
-        img: Image.Image = self.backend.grab(self.display, self.max_edge)
+        grab_current = getattr(self.backend, "grab_current", None)
+        if grab_current:
+            img, display = grab_current(self.max_edge)
+            if img is None:
+                return None
+            if display != self.display:
+                self.display = display
+                self.gate.last_thumb = None
+        else:
+            img: Image.Image = self.backend.grab(self.display, self.max_edge)
         t1 = time.monotonic()
         self.stats["grabs"] += 1
         self.stats["grab_ms"] = round((t1 - t0) * 1000, 1)

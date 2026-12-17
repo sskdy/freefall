@@ -20,10 +20,17 @@ def _capture(pipe, target):
     ensure_dpi_aware()
     try:
         while True:
-            edge = pipe.recv()
-            hwnd = target.check()
-            image = ImageGrab.grab(window=hwnd)
-            target.check()
+            edge, bounds = pipe.recv()
+            target = target.refreshed()
+            if target.bounds != bounds:
+                pipe.send_bytes(b"")
+                pipe.send(None)
+                continue
+            image = ImageGrab.grab(window=target.identity.hwnd)
+            if target.refreshed() != target:
+                pipe.send_bytes(b"")
+                pipe.send(None)
+                continue
             d = target.display
             if image.size != (d.width_pt, d.height_pt):
                 raise RuntimeError("窗口截图与预期大小不符")
@@ -53,20 +60,34 @@ class WindowCapture:
         self.process.start()
         child.close()
 
-    def grab(self, display, max_edge):
-        self.target.check()
+    def grab_current(self, max_edge):
+        """Pair a stable frame with its exact screen placement. Skip mid-drag samples."""
+        self.target = self.target.refreshed()
+        display = self.target.display
+        image = self.grab(display, max_edge, follow=True)
+        return image, display
+
+    def grab(self, display, max_edge, *, follow=False):
+        if not follow:
+            self.target.check()
         if self._closed or display != self.target.display:
             raise RuntimeError("窗口共享已失效")
         edge = min(max_edge, MAX_OUTPUT_EDGE)
         size = fit_size(display.width_pt, display.height_pt, edge)
-        self.pipe.send(edge)
+        self.pipe.send((edge, self.target.bounds))
         if not self.pipe.poll(FRAME_TIMEOUT):
             self.close()
             raise RuntimeError("窗口未响应，已停止共享")
         data = self.pipe.recv_bytes(size[0] * size[1] * 3)
         if not data:
-            raise RuntimeError(self.pipe.recv())
-        self.target.check()
+            reason = self.pipe.recv()
+            if follow and reason is None:
+                return None
+            raise RuntimeError(reason or "窗口已变化")
+        if follow and self.target.refreshed() != self.target:
+            return None
+        if not follow:
+            self.target.check()
         return Image.frombytes("RGB", size, data)
 
     def close(self):

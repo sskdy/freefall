@@ -7,6 +7,19 @@ namespace Freefall
 {
     static class Smoke
     {
+        public static void CheckLibrary(LibraryView view)
+        {
+            var json = new JavaScriptSerializer();
+            var sample = new { title = "桌面测试", at = 42, mode = "预演", status = "done", seconds = 2.5,
+                replayable = true, steps = new[] {
+                    new object[] { "el_type", "shown", 2.1, new object[] { 1, 2, 3, 4, null, null } }
+                } };
+            var row = json.Deserialize<Dictionary<string, object>>(json.Serialize(sample));
+            view.SetHistory(new[] { row });
+            if (view.Search("missing").Contains("el_type") || !view.Search("桌面").Contains("推理 3ms"))
+                throw new InvalidOperationException("History search or timing display failed");
+        }
+
         static void CheckHistory()
         {
             var json = new JavaScriptSerializer();

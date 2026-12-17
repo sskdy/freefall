@@ -735,9 +735,10 @@ async def _run_async(args, cfg: Config, *, desktop=None) -> int:
     guide = bool(getattr(args, "guide", False))
     background = bool(getattr(args, "background", False))
     window = getattr(args, "window", None)
-    clock = SessionClock()
+    session = desktop.session if desktop is not None else None
+    clock = session.clock if session else SessionClock()
     out = Printer(clock) if desktop is None else desktop.status
-    tele = Telemetry(cfg.runs_dir, clock, enabled=desktop is None or cfg.log_sessions)
+    tele = (session and session.telemetry) or Telemetry(cfg.runs_dir, clock, enabled=desktop is None)
     mode = "LIVE" if live else "dry-run (nothing is injected)"
     out(f"freefall {__version__} | mode={mode} | session {tele.session_id}")
 
@@ -772,7 +773,8 @@ async def _run_async(args, cfg: Config, *, desktop=None) -> int:
             display = backend.target.display
     except Exception as exc:
         out(f"capture unavailable: {exc}")
-        tele.close()
+        if not session:
+            tele.close()
         return 2
     killswitch = KillSwitch()
     if desktop is not None:
@@ -782,7 +784,7 @@ async def _run_async(args, cfg: Config, *, desktop=None) -> int:
         if background:
             from .window_session import BackgroundInput
 
-            inputs = BackgroundInput(source.target)
+            inputs = BackgroundInput(source.target, source)
 
             def apply_native(cmd, hwnd, bounds):
                 if killswitch.stopped:
@@ -805,9 +807,9 @@ async def _run_async(args, cfg: Config, *, desktop=None) -> int:
         killswitch.trigger("screen capture failed")
         call_soon(executor.release_all)
 
-    def make_capture(source, geometry):
+    def make_capture(source, geometry, ring=None):
         return Capturer(
-            source, geometry, clock, FrameRing(cfg.ring_size),
+            source, geometry, clock, ring if ring is not None else FrameRing(cfg.ring_size),
             fps=cfg.fps,
             max_edge=cfg.max_edge,
             jpeg_quality=cfg.jpeg_quality,
@@ -815,7 +817,7 @@ async def _run_async(args, cfg: Config, *, desktop=None) -> int:
             on_capture_lost=capture_lost,
         )
 
-    capturer = make_capture(backend, display)
+    capturer = make_capture(backend, display, session.ring if session else None)
     ring = capturer.ring
     unit = "px" if sys.platform == "win32" else "pt"
     out(
@@ -835,8 +837,7 @@ async def _run_async(args, cfg: Config, *, desktop=None) -> int:
         fast_path=cfg.risk_fast_path,
     )
     # Keep desktop prompts isolated from other model sessions and CLI history.
-    store = Path(cfg.data_dir) / "tasks.sqlite" if desktop is None else ":memory:"
-    tasks = TaskStore(store, session=tele.session_id)
+    tasks = session.tasks if session else TaskStore(Path(cfg.data_dir) / "tasks.sqlite", session=tele.session_id)
     from .act.ax import element_chain
 
     brain_options = dict(
@@ -851,6 +852,7 @@ async def _run_async(args, cfg: Config, *, desktop=None) -> int:
         killswitch=killswitch,
         printer=out,
         on_action=None if desktop is None else desktop.action,
+        on_timed_action=desktop.journal.action if desktop and desktop.journal and desktop.journal.archive else None,
         elements=controls,
         on_confirm=None if desktop is None else desktop.preview,
         cursor=cursor_position if window is None else None,
@@ -870,7 +872,13 @@ async def _run_async(args, cfg: Config, *, desktop=None) -> int:
         ),
     )
 
-    brain = Brain(**brain_options)
+    if streaming:
+        from .desktop_live import LiveBrain
+
+        brain = LiveBrain(**brain_options)
+        desktop.session.planning = brain
+    else:
+        brain = Brain(**brain_options)
     if desktop is not None:
         desktop.restore(args, cfg, display, provider, brain)
 
@@ -911,8 +919,9 @@ async def _run_async(args, cfg: Config, *, desktop=None) -> int:
                 if desktop is not None:
                     desktop.send(dict(type="error", text="无法注册紧急停止快捷键，请重新启动 Freefall。"))
                 monitor.stop()
-                tasks.close()
-                tele.close()
+                if not session:
+                    tasks.close()
+                    tele.close()
                 await aclose_all()
                 capturer.stop()
                 return 2
@@ -934,19 +943,20 @@ async def _run_async(args, cfg: Config, *, desktop=None) -> int:
                 from .desktop_automation import Controls
 
                 target = args.targets[index - 1]
-                target.check()
+                target = target.refreshed()
                 try:
                     await asyncio.to_thread(capturer.stop)
                     args.capture.close()
                     if killswitch.stopped:
                         raise RuntimeError("会话已停止")
                     args.capture = WindowCapture(target)
-                    desktop.controls = Controls(desktop.automation, target.display)
+                    desktop.controls = Controls(desktop.automation, target.display, args.capture)
                     executor = make_executor(args.capture, desktop.controls)
                     capturer = make_capture(args.capture, target.display)
                     capturer.start()
                     if await capturer.ring.wait_first(timeout=5) is None:
                         raise RuntimeError("无法获得目标窗口的画面")
+                    session.ring = capturer.ring
                     desktop.active_window = index
                     desktop.send(dict(type="scope", window=index))
                     brain_options.update(ring=capturer.ring, executor=executor, elements=desktop.controls)
@@ -956,7 +966,7 @@ async def _run_async(args, cfg: Config, *, desktop=None) -> int:
 
             return await listen(
                 desktop, brain_options, provider if streaming else None, cfg.max_seconds,
-                cfg=cfg, windows=1 + len(args.partners), select_window=select_window if args.partners else None,
+                cfg=cfg, windows=1 + len(args.partners), select_window=select_window if background else None,
             )
         if args.voice or args.voice_file:
             from .audio.voice import TranscriptionFailed, VoiceDecisionFailed
@@ -1005,9 +1015,6 @@ async def _run_async(args, cfg: Config, *, desktop=None) -> int:
         if voice_task:
             voice_task.cancel()
         await aclose_all()
-        if desktop is not None:
-            tasks.close()
-            tele.close()
 
     if desktop is not None:
         if capturer.last_error and (killswitch.stopped or not ring.newest()):

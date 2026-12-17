@@ -23,7 +23,9 @@ pytestmark = pytest.mark.skipif(
 
 def read(send, hwnd, table="probe"):
     x, y, right, bottom = window_bounds(hwnd)
-    return send("read", table=table, limit=MAX_ELEMENTS, bounds=[x, y, right - x, bottom - y])["elements"]
+    result = send("read", table=table, limit=MAX_ELEMENTS, bounds=[x, y, right - x, bottom - y])
+    assert "elements" in result, result
+    return result["elements"]
 
 
 @contextmanager
@@ -95,7 +97,11 @@ def test_browser_accessible_page(browser):
         page.write_text(
             f'<!DOCTYPE html><meta charset=utf-8><title>{title}</title>'
             f'<input aria-label="ProbeField" oninput="document.title=\'{title}-\'+this.value">'
-            f'<button onclick="document.title=\'{title}-Done\'">ApplyProbe</button>',
+            f'<button onclick="document.title=\'{title}-Done\'">ApplyProbe</button>'
+            '<input type="password" aria-label="SecretProbe" value="never-share">'
+            '<div role="tablist" aria-label="ProbeList"><button role="tab" aria-selected="true">FirstProbe</button>'
+            '<button role="tab" aria-selected="false" onclick="this.setAttribute(\'aria-selected\',\'true\')">NextProbe</button></div>'
+            '<div role="textbox" contenteditable="true" aria-label="DraftProbe"></div>',
             encoding="utf-8",
         )
         proc = subprocess.Popen([
@@ -122,6 +128,19 @@ def test_browser_accessible_page(browser):
                     if any(r["title"] == "ProbeField" for r in rows):
                         break
                     time.sleep(0.4)
+                assert "SecretProbe" not in str(rows) and "never-share" not in str(rows)
+                tab = next(r for r in rows if r["title"] == "FirstProbe")
+                assert tab.get("selected") is True
+                draft = next(r for r in rows if r["title"] == "DraftProbe")
+                assert draft.get("readable") and "type" in draft["actions"]
+                key = "probe:" + str(draft["n"])
+                assert send("el_type", anchor=key, text="临时草稿").get("verified")
+                assert "临时草稿" in send("read_text", anchor=key)["text"]
+                other = next(r for r in rows if r["title"] == "NextProbe")
+                assert other["selected"] is False and "press" in other["actions"]
+                assert send("el_press", anchor="probe:" + str(other["n"])).get("ok")
+                rows = read(send, hwnd)
+                assert next(r for r in rows if r["title"] == "NextProbe")["selected"] is True
                 for label, operation, expected in [("ProbeField", "type", "abc123"), ("ApplyProbe", "press", "Done")]:
                     (item,) = [r for r in rows if r["title"] == label and operation in r["actions"]]
                     assert send("el_" + operation, anchor="probe:" + str(item["n"]), text="abc123").get("ok")
@@ -139,3 +158,117 @@ def test_browser_accessible_page(browser):
             except subprocess.TimeoutExpired:
                 proc.terminate()
                 proc.wait(timeout=4)
+
+
+def selection(send, hwnd, kind, table="probe"):
+    rows = read(send, hwnd, table)
+    item = next((r for r in rows if r.get("edit") == kind), None)
+    assert item is not None, {r["role"] for r in rows}
+    return table + ":" + str(item["n"])
+
+
+def test_word_selection_edit_and_change():
+    with blank_office("Word") as (doc, hwnd, send):
+        doc.Content.Text = "before: replace after"
+        doc.Range(8, 15).Select()
+        key = selection(send, hwnd, "word")
+        doc.Range(0, 1).Select()
+        assert send("el_type", anchor=key, text="wrong").get("error")
+        doc.Range(8, 15).Select()
+        key = selection(send, hwnd, "word", "fresh")
+        assert send("el_type", anchor=key, text="核对").get("verified")
+        assert doc.Content.Text.strip() == "before: 核对 after"
+        doc.Range(0, 0).Select()
+        key = selection(send, hwnd, "word", "insert")
+        assert send("el_type", anchor=key, text="前缀").get("verified")
+        assert doc.Content.Text.strip() == "前缀before: 核对 after"
+
+
+def test_excel_selected_rectangle_round_trip():
+    with blank_office("Excel") as (book, hwnd, send):
+        sheet = book.Worksheets(1)
+        sheet.Range("B2:C3").Select()
+        key = selection(send, hwnd, "cells")
+        assert send("el_type", anchor=key, text="too short").get("error")
+        assert sheet.Range("B2").Value2 is None
+        result = send("el_type", anchor=key, text="甲\t乙\n=1+1\t0042")
+        assert result.get("verified"), result
+        assert sheet.Range("B2:C3").Value2 == (("甲", "乙"), ("=1+1", "0042"))
+        assert not sheet.Range("B3").HasFormula
+        key = selection(send, hwnd, "cells", "changed")
+        sheet.Range("B2").Value2 = "changed"
+        assert send("el_type", anchor=key, text="1\t2\n3\t4").get("error")
+        assert sheet.Range("B2").Value2 == "changed"
+        sheet.Range("C2").Formula = "=1+2"
+        assert not any(r.get("edit") == "cells" for r in read(send, hwnd, "formula"))
+        assert sheet.Range("C2").HasFormula
+        sheet.Range("B2:Z300").Select()
+        assert not any(r.get("edit") == "cells" for r in read(send, hwnd, "large"))
+
+
+def test_powerpoint_selected_shape_and_slide_change():
+    import win32com.client
+
+    from freefall._win32 import ensure_dpi_aware
+
+    ensure_dpi_aware()
+    import win32gui as gui
+
+    def frames():
+        result = set()
+
+        def visit(hwnd, _):
+            if gui.IsWindowVisible(hwnd) and gui.GetClassName(hwnd) == "PPTFrameClass":
+                result.add(hwnd)
+
+        gui.EnumWindows(visit, None)
+        return result
+
+    app = win32com.client.DispatchEx("PowerPoint.Application")
+    if app.Presentations.Count:
+        pytest.skip("Do not attach to existing presentations")
+    app.Visible = True
+    doc = app.Presentations.Add()
+    try:
+        slide = doc.Slides.Add(1, 12)  # ppLayoutBlank
+        other = doc.Slides.Add(2, 12)
+        shape = slide.Shapes.AddTextbox(1, 40, 40, 300, 90)
+        shape.TextFrame.TextRange.Text = "before"
+        window = doc.Windows(1)
+        assert app.Presentations.Count == 1 and doc.Windows.Count == 1
+        hwnd, = frames()
+        window.View.GotoSlide(1)
+        shape.Select()
+        with native_controls(identity(hwnd)) as send:
+            key = selection(send, hwnd, "slide")
+            assert send("el_type", anchor=key, text="标题").get("verified")
+            assert shape.TextFrame.TextRange.Text == "标题"
+            shape.Select()
+            key = selection(send, hwnd, "slide", "again")
+            window.View.GotoSlide(2)
+            assert send("el_type", anchor=key, text="stale").get("error")
+            assert not other.Shapes.Count
+    finally:
+        doc.Saved = True
+        doc.Close()
+
+
+@pytest.mark.skipif(not os.getenv("FREEFALL_FEISHU_HWND"), reason="Requires an explicitly chosen Feishu window")
+def test_feishu_read_only_discovery_and_tracking():
+    from freefall._win32 import ensure_dpi_aware
+    from freefall.desktop_library import application
+
+    ensure_dpi_aware()
+    hwnd = int(os.environ["FREEFALL_FEISHU_HWND"])
+    window = identity(hwnd)
+    if Path(application(window)).stem.casefold() not in {"feishu", "lark"}:
+        pytest.fail("Expected a Feishu window")
+    with native_controls(window) as send:
+        rows = read(send, hwnd)
+        counts = {role: sum(r["role"] == role for r in rows) for role in {"AXTab", "AXButton", "AXTextArea"}}
+        print("Feishu UIA", counts)
+        # Content varies with the active page. Only check live actionable
+        # references. Never invoke, read text or log names on a real account.
+        keep = [f"probe:{r['n']}" for r in rows if r["actions"]][:5]
+        if not keep or not send("track", keep=keep).get("offsets"):
+            pytest.fail("No trackable Feishu controls exposed")

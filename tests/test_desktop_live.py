@@ -224,7 +224,7 @@ def test_live_window_tools_through_real_gate(offline_live, monkeypatch, response
     from freefall.types import DisplayGeometry
 
     capture = make_backend()
-    capture.target = SimpleNamespace(display=DisplayGeometry(1, 0, 0, 320, 200, 1))
+    capture.target = SimpleNamespace(check=lambda: None, display=DisplayGeometry(1, 0, 0, 320, 200, 1))
     capture.close = lambda: None
     monkeypatch.setattr("freefall.window_session.bind", lambda target: capture.target)
     monkeypatch.setattr("freefall.capture.window_win.WindowCapture", lambda target: capture)
@@ -232,7 +232,7 @@ def test_live_window_tools_through_real_gate(offline_live, monkeypatch, response
     monkeypatch.setattr("freefall.live.make_backend", lambda *a, **kw: backend)
     events, prompts, calls = [], [], []
     button = dict(n=1, x=10, y=10, w=40, h=25, role="AXButton", title="选择")
-    edit = dict(button, n=3, x=150, role="AXTextField", title="名称")
+    edit = dict(button, n=3, x=150, role="AXTextField", title="名称", readable=True, actions=["type"], ancestor="列表")
     rows = [button, dict(button, n=2, x=80), edit, dict(button, n=4, enabled=False)]
     rows.extend(dict(button, n=n) for n in range(5, PAGE_SIZE + 3))
     value = '王 "小" 明\\test'
@@ -253,6 +253,8 @@ def test_live_window_tools_through_real_gate(offline_live, monkeypatch, response
             if event["op"] != "read":
                 calls.append(event)
                 result = {"error": "stale_target"} if response == "stale" else {"ok": True}
+                if event["op"] == "read_text":
+                    result["text"] = "Visible only"
             ui.receive(dict(id=event["id"], uia=result))
 
     async def audio():
@@ -271,7 +273,7 @@ def test_live_window_tools_through_real_gate(offline_live, monkeypatch, response
         for invalid in [
             dict(lines=["click 20 20"]), dict(ref=old, operation="press"), dict(ref=None, operation="press"),
             dict(ref=ref, operation="press", text="unexpected"), dict(ref=ref, operation="type", text="a\npress #1"),
-            dict(ref=ref, operation="click"), dict(ref=ref, operation="type", text=""),
+            dict(ref=ref, operation="read"), dict(ref=ref, operation="click"), dict(ref=ref, operation="type", text=""),
         ]:
             assert not (await call("act", **invalid))["ok"]
         assert not (await call("draw", lines=["press #2"]))["ok"]
@@ -287,13 +289,20 @@ def test_live_window_tools_through_real_gate(offline_live, monkeypatch, response
             result = await call("act", ref=ref, operation="type", text=value)
             assert result["ok"] and value not in str(result)
             assert "全部内容" in prompts[-1]["text"] and calls[-1]["text"] == value
+        if response in {"allow", "deny"}:
+            item = (await call("find"))["controls"][2]
+            assert item["readable"] and item["ancestor"] == "列表"
+            result = await call("act", ref=item["ref"], operation="read")
+            assert "Live" in prompts[-1]["text"]
+            assert result.get("visible") == ("Visible only" if response == "allow" else None)
+            assert not (await call("act", ref=item["ref"], operation="read"))["ok"]
         await backend.close()
         await asyncio.Event().wait()
 
     monkeypatch.setattr("freefall.desktop_live.microphone", audio)
     ui = Desktop(respond)
     assert asyncio.run(asyncio.wait_for(ui.run(WINDOW_LIVE), 6)) == 0
-    expected = {"allow": ["el_press", "el_type"], "stale": ["el_press"]}
+    expected = {"allow": ["el_press", "el_type", "read_text"], "stale": ["el_press"]}
     assert [e["op"] for e in calls] == expected.get(response, [])
     for prompt, request in zip(prompts, calls):
         assert events.index(prompt) < events.index(request)
@@ -359,7 +368,7 @@ def test_partner_windows_only_in_live_background():
         prepare(dict(WINDOW_LIVE, partners=[SECOND], guide=True, background=False))
 
 
-@pytest.mark.parametrize("scenario", ["switch", "reject", "delegate", "stop", "deny", "unsafe", "repeat", "verify"])
+@pytest.mark.parametrize("scenario", ["switch", "reject", "delegate", "stop", "deny", "unsafe", "repeat", "verify", "route", "cancel_route", "vision"])
 def test_live_workspace(offline_live, monkeypatch, scenario):
     from types import SimpleNamespace
 
@@ -378,6 +387,9 @@ def test_live_workspace(offline_live, monkeypatch, scenario):
     if scenario in {"repeat", "verify"}:
         planner.scripts = ['type #2 "验证"\n', 'done "ok"\n' if scenario == "verify" else 'type #2 "验证"\n']
 
+    if scenario in {"route", "cancel_route"}:
+        planner.scripts = ['press #1\ndone "result-1"\n', 'type #2 "data"\ndone "ok"\n']
+
     class Capture:
         name = "window"
 
@@ -388,15 +400,18 @@ def test_live_workspace(offline_live, monkeypatch, scenario):
 
         def grab(self, display, max_edge):
             assert self.target.display == display and not self.closed
-            return Image.new("RGB", (320, 200), "white")
+            color = "blue" if actions and scenario in {"route", "cancel_route"} else "white"
+            return Image.new("RGB", (320, 200), color)
 
         def close(self):
             self.closed = True
 
     def bind(identity):
-        return SimpleNamespace(
+        target = SimpleNamespace(
             display=DisplayGeometry(identity.hwnd, identity.hwnd - primary, 0, 320, 200, 1), check=lambda: None
         )
+        target.refreshed = lambda: target
+        return target
 
     monkeypatch.setattr("freefall.capture.window_win.WindowCapture", Capture)
     monkeypatch.setattr("freefall.window_session.bind", bind)
@@ -406,7 +421,8 @@ def test_live_workspace(offline_live, monkeypatch, scenario):
     def respond(event):
         if event["type"] == "confirm":
             prompts.append(event)
-            allowed = not (scenario == "reject" and len(prompts) > 2 or scenario == "deny" and event["action"])
+            allowed = not (scenario == "reject" and len(prompts) > 2 or scenario == "deny" and event["action"]
+                           or scenario == "cancel_route" and event.get("window") == 1)
             ui.receive(dict(id=event["id"], allow=allowed))
         elif event["type"] == "uia":
             if event["op"] == "read":
@@ -425,7 +441,15 @@ def test_live_workspace(offline_live, monkeypatch, scenario):
         call = backend.call
         assert "task" in backend.tools
         assert (await call("task", op="status"))["windows"] == 2
-        first = (await call("find"))["controls"][0]
+        assert not (await call("task", op="add", text=" "))["ok"]
+        assert (await call("task", op="add", text="later"))["ok"]
+        assert (await call("task", op="status"))["pending"][0]["text"] == "later"
+        if scenario == "vision":
+            planner.scripts = ['click 145 96\n', *planner.scripts]
+            hit = await call("find", target="other")
+            assert hit["point"] == [145, 96] and not hit["controls"] and not actions
+        assert not (await call("find", target=None))["ok"]
+        first = (await call("find", target="执行"))["controls"][0]
         assert first["actions"] == ["press"]
         assert not (await call("act", ref=first["ref"], operation="type", text="X"))["ok"]
         for index in (0, True, "2", 3):
@@ -444,7 +468,13 @@ def test_live_workspace(offline_live, monkeypatch, scenario):
                 assert ui.active_window == 1
             else:
                 assert not (await call("task", op="delegate", text="   "))["ok"]
-                result = await call("task", op="delegate", text="执行后填写文字")
+                kwargs = {}
+                if scenario in {"route", "cancel_route"}:
+                    for bad in ([], [None], [{"window": True, "text": "task"}],
+                                [{"window": 3, "text": "task"}], [{"window": 1, "text": ""}]):
+                        assert not (await call("task", op="delegate", steps=bad))["ok"]
+                    kwargs["steps"] = [{"window": 2, "text": "first"}, {"window": 1, "text": "second"}]
+                result = await call("task", op="delegate", text="执行后填写文字", **kwargs)
                 assert result["ok"], result
                 if scenario == "stop":
                     while not planner.calls:
@@ -456,10 +486,17 @@ def test_live_workspace(offline_live, monkeypatch, scenario):
                     await asyncio.sleep(0.01)
                 status = await call("task", op="status")
                 assert status["state"] == notices[-1] != "running"
-                assert planner.calls and all(not c["images"] for c in planner.calls)
-                assert "执行" in planner.calls[0]["messages"][-1].content
+                assert planner.calls and all(bool(c["images"]) == (scenario == "vision") for c in planner.calls)
+                assert "执行" in planner.calls[1 if scenario == "vision" else 0]["messages"][-1].content
                 assert "ollama:vision" in prompts[3]["text"]
-                if scenario == "delegate":
+                if scenario == "route":
+                    assert actions == [(2, "el_press"), (1, "el_type")]
+                    assert "result-1" in planner.calls[1]["messages"][-1].content
+                    assert ui.active_window == 1 and status["state"] == "done"
+                elif scenario == "cancel_route":
+                    assert actions == [(2, "el_press")] and ui.active_window == 2
+                    assert len(planner.calls) == 1 and status["state"] != "done"
+                elif scenario in {"delegate", "vision"}:
                     assert actions == [(2, "el_press"), (2, "el_type")]
                     assert sum(e["action"] for e in prompts) == 2
                 elif scenario in {"repeat", "verify"}:
@@ -476,6 +513,57 @@ def test_live_workspace(offline_live, monkeypatch, scenario):
 
     monkeypatch.setattr("freefall.desktop_live.microphone", audio)
     ui = Desktop(respond)
-    request = dict(WINDOW_LIVE, provider="ollama:vision", partners=[SECOND])
+    request = dict(WINDOW_LIVE, provider="ollama:vision", partners=[SECOND], vision=scenario == "vision")
     assert asyncio.run(asyncio.wait_for(ui.run(request), 9)) == 0
     assert all(c.closed for c in opened)
+
+DRIVE = dict(provider="ollama:vision", realtime=True, live=True, live_drive=True, live_model="qwen:voice")
+
+
+@pytest.mark.parametrize("override", [
+    {"live": False}, {"guide": True}, {"window": SECOND}, {"background": True},
+    {"live_model": ""}, {"live_drive": 1}, {"realtime": False, "live_model": ""},
+    {"vision": "yes"}, {"vision": True, "provider": "fake:demo"},
+])
+def test_live_drive_is_an_explicit_separate_permission(override):
+    with pytest.raises(ValueError):
+        prepare({**DRIVE, **override})
+
+
+@pytest.mark.parametrize("allow", [True, False])
+def test_live_drive_real_gate_recorded_input(offline_live, monkeypatch, allow):
+    from freefall.act.quartz import DryRunBackend
+    from freefall.providers.fake import FakeProvider
+
+    backend = InteractiveBackend()
+    recorder = DryRunBackend()
+    planner = FakeProvider(script='{"answers":[{"name":"check","probability":0.98}]}')
+    monkeypatch.setattr("freefall.providers.get_provider", lambda *a: planner)
+    monkeypatch.setattr("freefall.live.make_backend", lambda *a, **kw: backend)
+    monkeypatch.setattr("freefall.act.backend.make_input_backend", lambda live: recorder)
+    prompts = []
+
+    def respond(event):
+        if event["type"] == "confirm":
+            prompts.append(event)
+            ui.receive(dict(id=event["id"], allow=allow or not event["action"]))
+
+    async def audio():
+        yield b"\\0" * 2400
+        call = backend.call
+        for invalid in (["hold ctrl"], ["open folder"], ["click -1 0"], ["click 1 1", "press a"]):
+            assert not (await call("act", lines=invalid))["ok"]
+        assert not recorder.posted and len(prompts) == 2
+        for line in ("press ctrl+a", "scroll 12 40 0 200", "drag 50 60 75 80", "click 50 50"):
+            outcome = await call("act", lines=[line])
+            assert outcome["ok"] is allow, outcome
+        assert len([e for e in prompts if e["action"]]) == 4
+        assert bool(recorder.posted) == allow
+        check = await call("check", question="Is it complete?")
+        assert check.get("answer") == "yes" and planner.calls[-1]["images"]
+        await backend.close()
+        await asyncio.Event().wait()
+
+    monkeypatch.setattr("freefall.desktop_live.microphone", audio)
+    ui = Desktop(respond)
+    assert asyncio.run(asyncio.wait_for(ui.run(dict(DRIVE, vision=True)), 10)) == 0

@@ -300,6 +300,14 @@ def test_live_window_with_native_controls(monkeypatch, tmp_path):
             assert gui.SendMessage(button, c.BM_GETCHECK, 0, 0)
             assert gui.GetWindowText(cover) == "cover"
             assert gui.GetForegroundWindow() == foreground
+            scroll = await act("checkbox", operation="scroll", dy=100)
+            assert scroll["ok"], scroll
+            gui.MoveWindow(target.hwnd, 120, 120, 360, 250, True)
+            async with asyncio.timeout(4):
+                while ui.controls.source.target.display.x != 120:
+                    await asyncio.sleep(0.05)
+            assert (await act("textfield", operation="type", text="移动后输入"))["ok"]
+            assert gui.GetWindowText(edit) == "移动后输入"
             await backend.close()
             await asyncio.Event().wait()
 
@@ -307,7 +315,7 @@ def test_live_window_with_native_controls(monkeypatch, tmp_path):
         ui = Desktop(respond)
         request = dict(WINDOW_LIVE, window=asdict(target))
         assert asyncio.run(asyncio.wait_for(ui.run(request), 12)) == 0
-        assert len(approvals) == 3
+        assert len(approvals) == 5
 
 
 @desktop_only
@@ -365,7 +373,8 @@ def test_pattern_driven_third_party_controls(tmp_path):
 
 
 @desktop_only
-def test_cross_window_delegate_isolated_live_session(monkeypatch, tmp_path):
+@pytest.mark.parametrize("routed", [False, True])
+def test_cross_window_delegate_isolated_live_session(monkeypatch, tmp_path, routed):
     import win32con as c
     import win32gui as gui
 
@@ -416,7 +425,12 @@ def test_cross_window_delegate_isolated_live_session(monkeypatch, tmp_path):
                     f'type #{ids["textfield"]} "{caption}"\npress #{ids["checkbox"]}\ndone "finished"\n',
                     'done "finished"\n',
                 ]
-                assert (await call("task", op="delegate", text=f"填写 {caption} 并勾选"))["ok"]
+                if routed:
+                    planner.scripts.insert(0, f'done "{caption}"\n')
+                    plan = [dict(window=1, text="读取选项名称"), dict(window=2, text="填入上一窗口的结果并勾选")]
+                    assert (await call("task", op="delegate", steps=plan))["ok"]
+                else:
+                    assert (await call("task", op="delegate", text=f"填写 {caption} 并勾选"))["ok"]
                 while not states or states[-1] == "running":
                     await asyncio.sleep(0.02)
                 assert gui.GetWindowText(first[2]) == ""
@@ -432,7 +446,7 @@ def test_cross_window_delegate_isolated_live_session(monkeypatch, tmp_path):
             ui = Desktop(respond)
             request = dict(WINDOW_LIVE, window=asdict(first[0]), partners=[asdict(second[0])], provider="ollama:vision")
             assert asyncio.run(asyncio.wait_for(ui.run(request), 12)) == 0
-            assert scopes == [2] and frames[0] == first[0].hwnd
+            assert scopes == ([2, 1, 2] if routed else [2]) and frames[0] == first[0].hwnd
 
 
 @desktop_only
@@ -460,3 +474,127 @@ def test_private_preview_worker(monkeypatch, tmp_path):
             finally:
                 if child.poll() is None:
                     child.kill()
+
+
+def test_follow_window_keeps_new_geometry_even_for_identical_pixels():
+    from PIL import Image
+
+    from freefall.capture.capturer import Capturer
+
+    original = WindowTarget(WindowId(**IDENTITY), (100, 100, 300, 200))
+    moved = replace(original, bounds=(-100, 50, 100, 150))
+
+    class Source:
+        name = "fixture"
+        displays = iter([original.display, moved.display])
+
+        def grab_current(self, edge):
+            return Image.new("RGB", (200, 100), "white"), next(self.displays)
+
+    cap = Capturer(Source(), original.display, SessionClock())
+    first, second = cap.capture_once(), cap.capture_once()
+    assert first.display == original.display and second.display == moved.display
+    assert second.changed and second.seq > first.seq
+
+
+@desktop_only
+def test_real_capture_follows_resize_and_move():
+    import win32gui as gui
+
+    from freefall.capture.window_win import WindowCapture
+    from freefall.window_session import bind
+
+    with fixture_windows() as (target, *_):
+        original = bind(target)
+        capture = WindowCapture(original)
+        try:
+            gui.MoveWindow(target.hwnd, 110, 110, 355, 233, True)
+            image, display = capture.grab_current(640)
+            assert image.size == (355, 233) and display.x == 110 and display.y == 110
+            with pytest.raises(RuntimeError):
+                original.check()
+        finally:
+            capture.close()
+
+
+def test_discovery_only_offers_unselected_windows_of_same_process():
+    from freefall.window_session import related
+
+    root = WindowId(**IDENTITY)
+    options = [dict(title="窗", window=dict(IDENTITY, hwnd=idx, **change))
+               for idx, change in enumerate([{}, {"started": 999}, {"pid": 55}, {"thread": 99}], 1)]
+    options.append(dict(title="own", window=IDENTITY))
+    assert [item["window"]["hwnd"] for item in related(root, [root], options)] == [1, 4]
+
+
+@pytest.mark.parametrize("choice", [None, False, -1, 0, 1, 2])
+def test_related_window_selection_is_local_and_explicit(monkeypatch, choice):
+    from freefall.desktop import Desktop
+
+    root = WindowId(**IDENTITY)
+    siblings = [dict(title=f"local-{i}", window=dict(IDENTITY, hwnd=i)) for i in (7, 8)]
+    events = []
+
+    def respond(event):
+        events.append(event)
+        if event["type"] == "confirm":
+            assert len(event["choices"]) == 2
+            ui.receive(dict(id=event["id"], allow=True, choice=choice))
+
+    ui = Desktop(respond)
+    ui.targets = [WindowTarget(root, (0, 0, 100, 100))]
+    monkeypatch.setattr("freefall.window_session.choices", lambda: siblings)
+    monkeypatch.setattr("freefall.window_session.bind", lambda w: WindowTarget(w, (0, 0, 100, 100)))
+    added = asyncio.run(ui.discover())
+    assert added is (type(choice) is int and 0 <= choice < 2)
+    if added:
+        assert ui.targets[-1].identity.hwnd == 7 + choice
+        assert events[-1]["type"] == "added"
+    assert ui.active_window == 1
+
+
+def test_geometry_change_invalidates_a_pending_input(monkeypatch):
+    target = WindowTarget(WindowId(**IDENTITY), (0, 0, 400, 200))
+    moved = replace(target, bounds=(200, 0, 600, 200))
+    from types import SimpleNamespace
+
+    source = SimpleNamespace(target=moved)
+    backend = BackgroundInput(target, source)
+    posted = []
+    monkeypatch.setattr(backend, "post", posted.append)
+    frame = Frame(b"", 400, 200, 0, display=target.display)
+    result = asyncio.run(Executor(backend, SessionClock(), live=True).execute(
+        Command("scroll", dict(x=10, y=10, dx=0, dy=100), "scroll 10 10 0 100"), frame
+    ))
+    assert result.error and not result.injected and not posted
+
+
+@desktop_only
+def test_same_wpf_host_two_private_previews(monkeypatch, tmp_path):
+    """Exercise the packaged pipe protocol with real window capture, twice."""
+    monkeypatch.setenv("FREEFALL_DATA_DIR", str(tmp_path))
+    with fixture_windows() as (target, *_):
+        request = dict(provider="fake:demo", text="示例", private=True, window=asdict(target))
+
+        async def run():
+            child = await asyncio.create_subprocess_exec(
+                sys.executable, "-I", "-B", "-X", "utf8", "-m", "freefall.desktop", "--project-env", "--serve",
+                stdin=subprocess.PIPE, stdout=subprocess.PIPE, cwd=tmp_path,
+            )
+            try:
+                for seq in (1, 2):
+                    child.stdin.write(json.dumps(dict(seq=seq, request=request)).encode() + b"\n")
+                    await child.stdin.drain()
+                    types = []
+                    while (event := json.loads(await child.stdout.readline()))["type"] != "end":
+                        types.append(event["type"])
+                    assert event == dict(type="end", seq=seq, code=0)
+                    assert types[-1] == "result" and "error" not in types
+                child.stdin.close()
+                assert await child.wait() == 0
+            finally:
+                if child.returncode is None:
+                    child.kill()
+                    await child.wait()
+
+        asyncio.run(asyncio.wait_for(run(), 20))

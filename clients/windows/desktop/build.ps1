@@ -5,10 +5,10 @@ $speech = Get-ChildItem "$env:WINDIR\Microsoft.NET\assembly\GAC_MSIL\System.Spee
 if (-not $speech) { throw 'System.Speech (.NET Framework 4) is required.' }
 New-Item -ItemType Directory -Force -Path $OutputDirectory | Out-Null
 $exe = Join-Path $OutputDirectory 'Freefall.exe'
-$sources = (Get-ChildItem $PSScriptRoot -Filter '*.cs').FullName
+$sources = (Get-ChildItem -LiteralPath $PSScriptRoot -Filter '*.cs').FullName
 & "$framework\csc.exe" /nologo /target:winexe /platform:x64 /optimize+ /warnaserror /codepage:65001 "/out:$exe" `
     "/lib:$framework\WPF" /r:PresentationFramework.dll,PresentationCore.dll,WindowsBase.dll,System.Xaml.dll,UIAutomationClient.dll,UIAutomationTypes.dll `
     /r:System.Web.Extensions.dll,System.Windows.Forms.dll,System.Drawing.dll "/r:$($speech.FullName)" `
-    "/resource:$PSScriptRoot\Panel.xaml,Panel.xaml" "/resource:$PSScriptRoot\Buddy.xaml,Buddy.xaml" $sources
+    "/resource:$PSScriptRoot\Library.xaml,Library.xaml" "/resource:$PSScriptRoot\Panel.xaml,Panel.xaml" "/resource:$PSScriptRoot\Buddy.xaml,Buddy.xaml" $sources
 if ($LASTEXITCODE -ne 0) { throw 'Desktop compilation failed' }
 Write-Output $exe

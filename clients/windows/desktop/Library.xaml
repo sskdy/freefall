@@ -1,0 +1,66 @@
+<Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        Title="Freefall · 记忆与历史" Width="760" Height="570" MinWidth="620" MinHeight="460"
+        WindowStartupLocation="CenterScreen" Background="#F7F8FA" FontFamily="Microsoft YaHei UI" FontSize="14">
+  <Window.Resources>
+    <Style TargetType="Button">
+      <Setter Property="Padding" Value="12,6"/>
+      <Setter Property="Margin" Value="0,0,8,0"/>
+      <Setter Property="Background" Value="White"/>
+      <Setter Property="BorderBrush" Value="#D7DAE2"/>
+    </Style>
+    <Style TargetType="ListBoxItem">
+      <Setter Property="Padding" Value="8,7"/>
+    </Style>
+  </Window.Resources>
+  <DockPanel Margin="20">
+    <StackPanel DockPanel.Dock="Top">
+      <TextBlock Text="记忆与历史" FontSize="22" FontWeight="SemiBold"/>
+      <WrapPanel Margin="0,14,0,8">
+        <CheckBox Name="Remember" Content="启用长期记忆" VerticalAlignment="Center"/>
+        <CheckBox Name="Archive" Content="保存任务历史" Margin="24,0" VerticalAlignment="Center"/>
+        <Button Name="SaveSettings" Content="保存设置"/>
+      </WrapPanel>
+      <TextBlock Name="Policy" Foreground="#535C71" TextWrapping="Wrap" Margin="0,0,0,14"/>
+    </StackPanel>
+    <TextBlock DockPanel.Dock="Bottom" Name="Notice" FontSize="13" Foreground="#535C71" TextWrapping="Wrap" Margin="0,12,0,0"/>
+    <TabControl Padding="12">
+      <TabItem Header="任务历史" Padding="16,8">
+        <DockPanel>
+          <DockPanel DockPanel.Dock="Top" Margin="0,0,0,10">
+            <TextBlock Text="搜索任务" VerticalAlignment="Center" Margin="0,0,10,0"/>
+            <TextBox Name="Search" Padding="6" MaxLength="200" AutomationProperties.Name="搜索任务"/>
+          </DockPanel>
+          <WrapPanel DockPanel.Dock="Bottom" Margin="0,12,0,0">
+            <Button Name="Replay" Content="载入预演" Background="#FF6233" Foreground="White"/>
+            <Button Name="Copy" Content="复制步骤"/>
+            <Button Name="Delete" Content="删除记录"/>
+            <Button Name="ClearHistory" Content="清空历史"/>
+          </WrapPanel>
+          <Grid>
+            <Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition/></Grid.ColumnDefinitions>
+            <ListBox Name="Runs" ScrollViewer.HorizontalScrollBarVisibility="Disabled" AutomationProperties.Name="任务列表"/>
+            <TextBox Grid.Column="1" Name="Detail" IsReadOnly="True" TextWrapping="Wrap" Padding="10" Margin="10,0,0,0" VerticalScrollBarVisibility="Auto" AutomationProperties.Name="任务详情"/>
+          </Grid>
+        </DockPanel>
+      </TabItem>
+      <TabItem Header="偏好与应用备注" Padding="16,8">
+        <DockPanel>
+          <StackPanel DockPanel.Dock="Top">
+            <TextBlock Name="Scope" TextWrapping="Wrap" Foreground="#535C71"/>
+            <TextBox Name="Note" MaxLength="200" Padding="7" Margin="0,10" AutomationProperties.Name="新偏好或应用备注"/>
+            <WrapPanel Margin="0,0,0,10">
+              <Button Name="Preference" Content="保存为偏好"/>
+              <Button Name="AppNote" Content="保存为所选应用备注"/>
+            </WrapPanel>
+          </StackPanel>
+          <WrapPanel DockPanel.Dock="Bottom" Margin="0,12,0,0">
+            <Button Name="Pin" Content="将所选任务保存为偏好"/>
+            <Button Name="Forget" Content="删除选中项"/>
+            <Button Name="ClearMemory" Content="清空全部记忆"/>
+          </WrapPanel>
+          <ListBox Name="Notes" ScrollViewer.HorizontalScrollBarVisibility="Disabled" AutomationProperties.Name="记忆列表"/>
+        </DockPanel>
+      </TabItem>
+    </TabControl>
+  </DockPanel>
+</Window>

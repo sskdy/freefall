@@ -48,9 +48,10 @@ namespace Freefall
         FollowUps history;
         readonly DispatcherTimer expiry = new DispatcherTimer();
         bool Memory { get { return !Demo && !Cloud && memory.IsChecked == true; } }
-        bool listing, saving;
+        bool listing, saving, remember, archive, libraryOpen;
+        string replay, storageWarning;
         readonly PasswordBox secret;
-        Worker worker;
+        Worker worker, idleHost;
         AutomationBridge automation;
         TaskCompletionSource<bool> dismiss;
         string token, demo, outcome, armedToken;
@@ -70,18 +71,18 @@ namespace Freefall
         void Visible(string id, bool value) { Get<UIElement>(id).Visibility = value ? Visibility.Visible : Visibility.Collapsed; }
         void Status(string s) { Get<TextBlock>("Status").Text = s; }
         // In the same order as the mode picker in Panel.xaml.
-        enum Mode { Preview, Drive, Guide, Background, Realtime, WindowLive, Workspace }
+        enum Mode { Preview, Drive, Guide, Background, Realtime, WindowLive, Workspace, LiveDrive }
         Mode SelectedMode {
             get { return (Mode)mode.SelectedIndex; }
             set { mode.SelectedIndex = (int)value; }
         }
-        bool Drive { get { return SelectedMode == Mode.Drive; } }
+        bool Drive { get { return SelectedMode == Mode.Drive || SelectedMode == Mode.LiveDrive; } }
         bool Guide { get { return SelectedMode == Mode.Guide || SelectedMode == Mode.Realtime; } }
-        static bool IsRealtime(Mode value) { return value == Mode.Realtime || value == Mode.WindowLive || value == Mode.Workspace; }
+        static bool IsRealtime(Mode value) { return value == Mode.Realtime || value == Mode.WindowLive || value == Mode.Workspace || value == Mode.LiveDrive; }
         bool Realtime { get { return IsRealtime(SelectedMode); } }
         string LiveModel { get { return Realtime ? Get<TextBox>("LiveModel").Text.Trim() : ""; } }
         bool Cloud { get { return LiveModel.Length != 0; } }
-        bool Background { get { return SelectedMode == Mode.Background || (Realtime && !Guide); } }
+        bool Background { get { return SelectedMode == Mode.Background || (Realtime && !Guide && !Drive); } }
         bool Private { get { return shareOne.IsChecked == true; } }
         bool Demo { get { return models.Text.Trim() == demo; } }
 
@@ -97,6 +98,23 @@ namespace Freefall
             expiry.Tick += delegate { RefreshHistory(); };
             memory.Checked += delegate { Refresh(); };
             memory.Unchecked += delegate { ForgetTurns(); Refresh(); };
+            Btn("Library").Click += delegate {
+                if (!ready || worker != null || saving || speech.Active) return;
+                var view = new LibraryView(panel, models.Text.Trim(), Private ? windows.SelectedItem as ComboBoxItem : null);
+                libraryOpen = true;
+                try { view.Show(); }
+                finally { libraryOpen = false; }
+                if (view.Settings != null) SetPolicy(view.Settings);
+                if (view.Replay != null) {
+                    ForgetTurns();
+                    SelectedMode = Mode.Preview;
+                    input.Text = view.Replay;
+                    replay = input.Text;
+                    input.Focus();
+                    Status("已载入预演，请核对模型和共享范围后开始");
+                }
+                Refresh();
+            };
             Btn("ClearInk").Click += delegate { ink.Clear(); };
             ink.VisibilityChanged += visible => Visible("ClearInk", visible);
             Btn("NewChat").Click += delegate {
@@ -164,7 +182,7 @@ namespace Freefall
             Btn("Allow").Click += delegate { Answer(true); };
             Btn("Deny").Click += delegate { Answer(false); };
             Btn("Mic").Click += async delegate { await Dictate(); };
-            input.TextChanged += delegate { Refresh(); };
+            input.TextChanged += delegate { replay = null; Refresh(); };
             input.KeyDown += async (s, e) => {
                 if (e.Key == Key.Enter && Keyboard.Modifiers == ModifierKeys.None) {
                     e.Handled = true;
@@ -174,6 +192,8 @@ namespace Freefall
             mode.SelectionChanged += delegate {
                 partners.UnselectAll();
                 if (Background) shareOne.IsChecked = true;
+                if (Drive) shareOne.IsChecked = false;
+                Get<CheckBox>("Vision").IsChecked = false;
                 RefreshHistory();
                 Refresh();
             };
@@ -209,6 +229,7 @@ namespace Freefall
             };
             panel.Closed += delegate {
                 if (automation != null) automation.Dispose();
+                if (idleHost != null) idleHost.Dispose();
                 UnregisterHotKey(handle, Toggle);
                 UnregisterHotKey(handle, Voice);
                 tray.Dispose();
@@ -250,6 +271,11 @@ namespace Freefall
                     int code = await catalog.Read(msg => {
                         if ((string)msg["type"] != "models") throw new InvalidOperationException((string)msg["text"]);
                         selected = (string)msg["selected"];
+                        if (!smoke) {
+                            SetPolicy((Dictionary<string, object>)msg["settings"]);
+                            if ((bool)msg["storage_error"])
+                                Get<TextBlock>("Policy").Text = "本地记录暂时不可用，已关闭长期记忆和历史。";
+                        }
                         windowLimit = (int)msg["max_windows"];
                         Get<TextBox>("LiveModel").Text = (string)msg["live_model"];
                         foreach (string spec in (IEnumerable)msg["options"]) models.Items.Add(spec);
@@ -263,7 +289,10 @@ namespace Freefall
                 Refresh();
                 Status(Demo ? "就绪 · 可直接试用离线演示" : "已加载 .env · " + selected);
                 input.Focus();
-                if (smoke) await Start();
+                if (smoke) {
+                    Smoke.CheckLibrary(new LibraryView(panel, demo, null));
+                    await Start();
+                }
             }
             catch (Exception e) {
                 Status(e.Message);
@@ -275,6 +304,7 @@ namespace Freefall
         {
             if (message == HotKey) {
                 handled = true;
+                if (libraryOpen) return IntPtr.Zero;
                 if (w.ToInt32() == Voice) {
                     Silence();
                     if (worker == null && !speech.Active) {
@@ -407,8 +437,17 @@ namespace Freefall
             return String.Join("\n", items.Select((item, index) => (index + 1) + " · " + item.Content));
         }
 
+        void SetPolicy(Dictionary<string, object> settings)
+        {
+            remember = (bool)settings["long_memory"];
+            archive = (bool)settings["archive"];
+            Get<TextBlock>("Policy").Text = (remember ? "长期记忆已开启 · 向规划模型附带相关偏好和近期任务。 " : "") +
+                (archive ? "本机保存任务历史。" : "");
+        }
+
         void Refresh()
         {
+            Btn("Library").IsEnabled = ready && worker == null && !speech.Active && !saving;
             Visible("Hint", input.Text.Length == 0);
             Visible("Volume", speech.Active);
             Btn("Mic").Content = speech.Active ? "结束听写" : "听写";
@@ -425,14 +464,15 @@ namespace Freefall
             models.IsEnabled = editable;
             secret.IsEnabled = !Demo && editable && !Cloud;
             Get<DockPanel>("Vault").IsEnabled = !Demo && editable && !Cloud;
-            mode.IsEnabled = editable;
+            mode.IsEnabled = editable && input.Text != replay;
             for (int i = 1; i < mode.Items.Count; i++)
                 ((ComboBoxItem)mode.Items[i]).IsEnabled = !Demo || IsRealtime((Mode)i);
             Get<CheckBox>("AutoSend").IsEnabled = !Demo && editable;
             windows.IsEnabled = editable;
             recent.IsEnabled = editable;
             if (Demo && !Realtime) SelectedMode = Mode.Preview;
-            shareOne.IsEnabled = !Background && editable;
+            shareOne.IsEnabled = !Background && !Drive && editable;
+            Visible("Vision", Cloud && !Demo);
             bool workspace = SelectedMode == Mode.Workspace;
             shareOne.Content = workspace ? "仅共享已选窗口" : "只共享一个窗口";
             Visible("Collaboration", workspace);
@@ -448,16 +488,17 @@ namespace Freefall
                 (!workspace || (selected.Length >= 2 && selected.Length <= windowLimit)) &&
                 (Realtime ? Cloud || (Guide && !Demo && !String.IsNullOrWhiteSpace(models.Text)) :
                  Demo || (!String.IsNullOrWhiteSpace(input.Text) && !String.IsNullOrWhiteSpace(models.Text)));
-            string scope = Private ? "所选窗口（请保持位置和尺寸）" : "鼠标所在的整个屏幕";
+            string scope = Private ? "所选窗口（支持移动和缩放）" : "鼠标所在的整个屏幕";
             Get<TextBlock>("Disclosure").Text = Realtime && Background ?
-                (Cloud ? LiveModel + " · 持续发送麦克风原声、当前窗口画面和控件信息。保持窗口位置和大小不变。" +
+                (Cloud ? LiveModel + " · 持续发送麦克风原声、当前窗口画面和控件信息。新窗口需要单独授权。" +
                     (workspace ? "按上方编号切换，每次切换需授权。" : "") +
                     (Demo ? "选择规划模型后可委派任务。" : "复杂任务经授权后交给 " + models.Text + "。") +
                     "每步需确认，重新说话可取消待确认操作，连按两次 Esc 停止。" : "请填写实时模型，并选择要操作的窗口。") :
                 Realtime ?
                 (Cloud ? LiveModel + " · 持续发送麦克风原声和" + scope + "的变化画面。" :
                  models.Text + " · 本地持续听写，逐句发送文字和" + scope + "的截图。") +
-                " 只讲解和标注，连按两次 Esc 停止。建议佩戴耳机。" :
+                (Drive ? " 全局鼠标键盘控制，每步按 Y 授权，连按两次 Esc 停止。" :
+                 " 只讲解和标注，连按两次 Esc 停止。建议佩戴耳机。") :
                 Drive && Private ? "单窗口共享不允许全局控制。请选后台、预演或指导模式。" :
                 Demo ? "离线演示 · 截取" + scope + "，按预设步骤预演。无需密钥，不上传、不点击。"
                 : models.Text + " · 将任务与" + scope + "的截图发给此模型。" +
@@ -542,7 +583,10 @@ namespace Freefall
             home = panel.PointToScreen(new Point(32, 34));
             try
             {
-                worker = new Worker();
+                if (idleHost != null && !idleHost.Reusable) { idleHost.Dispose(); idleHost = null; }
+                storageWarning = null;
+                worker = idleHost ?? new Worker(Worker.Request.Host);
+                idleHost = null;
                 shared = SelectedWindows();
                 activeWindow = 0;
                 var request = new { text = Demo ? "Demo" : input.Text.Trim(), provider = models.Text.Trim(),
@@ -552,6 +596,9 @@ namespace Freefall
                                     background = Background, uia = Private && (!Demo || Cloud),
                                     saved = !Demo && Get<CheckBox>("Saved").IsChecked == true,
                                     key = Cloud ? "" : secret.Password, live = Drive, guide = Guide,
+                                    archive, long_memory = remember, replay = !Realtime && input.Text == replay,
+                                    live_drive = SelectedMode == Mode.LiveDrive,
+                                    vision = Cloud && !Demo && Get<CheckBox>("Vision").IsChecked == true,
                                     realtime = Realtime, live_model = LiveModel };
                 if (request.uia) automation = new AutomationBridge(ink, request.window, Background);
                 if (!Demo && !Realtime) {
@@ -590,7 +637,10 @@ namespace Freefall
                     Visible("StopJob", false);
                     tray.Text = "Freefall";
                 }
-                if (worker != null) worker.Dispose();
+                if (worker != null) {
+                    if (!closing && !smoke && worker.Reusable) idleHost = worker;
+                    else worker.Dispose();
+                }
                 worker = null;
                 shared = new ComboBoxItem[0];
                 buddy.Hide();
@@ -602,7 +652,8 @@ namespace Freefall
                 Visible("Editor", true);
                 if (Realtime || !Guide) SelectedMode = Realtime && !Demo ? Mode.Guide : Mode.Preview;
                 Refresh();
-                Status(stopping ? "任务已停止" : speechError ?? outcome);
+                string result = stopping ? "任务已停止" : speechError ?? outcome;
+                Status(storageWarning == null ? result : result + " · " + storageWarning);
                 if (closing) panel.Close();
                 else if (!smoke) ShowPanel();
             }
@@ -621,16 +672,18 @@ namespace Freefall
         async void ListenContinuously()
         {
             var session = worker;
+            int sequence = session.Sequence;
+            Func<bool> active = () => worker == session && session.Sequence == sequence && session.Submitted && !stopping;
             await speech.Listen(new VoiceRequest(false, ""), words => {
-                if (worker != session || stopping || String.IsNullOrWhiteSpace(words)) return;
+                if (!active() || String.IsNullOrWhiteSpace(words)) return;
                 if (speaker != null && speaker.State == SynthesizerState.Speaking) return;
                 session.Send(new { utterance = words });
             }, (message, released) => {
-                if (worker != session || stopping) return;
+                if (!active()) return;
                 speechError = message;
                 Details(message);
                 session.Send(new { finish = true });
-            }, () => worker == session && !stopping, true);
+            }, active, true);
         }
 
         void Record(string text)
@@ -646,6 +699,12 @@ namespace Freefall
             string text = msg.ContainsKey("text") ? (string)msg["text"] : "";
             switch ((string)msg["type"])
             {
+                case "added":
+                    shared = shared.Concat(new[] { new ComboBoxItem {
+                        Content = (string)msg["title"], Tag = msg["identity"]
+                    } }).ToArray();
+                    Record("已加入窗口 " + shared.Length + " · " + msg["title"]);
+                    break;
                 case "scope":
                     activeWindow = (int)msg["window"] - 1;
                     automation.Dispose();
@@ -705,6 +764,10 @@ namespace Freefall
                             "窗口 " + (index + 1) + " · " + shared[index].Content : WindowNames(shared);
                     }
                     Get<TextBlock>("Prompt").Text = Background ? scope + "\n" + text : text;
+                    var candidates = Get<ComboBox>("NewWindow");
+                    candidates.ItemsSource = msg.ContainsKey("choices") ? (IEnumerable)msg["choices"] : null;
+                    candidates.SelectedIndex = -1;
+                    Visible("NewWindow", candidates.ItemsSource != null);
                     Visible("Consent", true);
                     bool action = (bool)msg["action"] && !Background;
                     // Mouse movement during a live command is always a takeover.
@@ -737,6 +800,7 @@ namespace Freefall
                     if (Realtime) buddy.Label("Live · " + text);
                     else if (!Guide || point != null || !sawPoint) buddy.Label(text);
                     break;
+                case "storage_error": storageWarning = text; break;
                 case "error": outcome = text; buddy.Label("执行失败", Buddy.State.Error); break;
                 case "cancelled": outcome = "已取消"; break;
                 case "result":
@@ -763,15 +827,20 @@ namespace Freefall
         void Answer(bool allow)
         {
             if (token == null || worker == null) return;
+            int choice = Get<ComboBox>("NewWindow").SelectedIndex;
+            if (allow && Get<ComboBox>("NewWindow").IsVisible && choice < 0) {
+                Status("请先选择要加入的窗口");
+                return;
+            }
             string id = token;
             token = null;
             Visible("Consent", false);
             panel.Hide();
-            if (allow && !Realtime) {
+            if (allow && (!Realtime || Drive)) {
                 allow = previous != IntPtr.Zero && previous != handle &&
                     (GetForegroundWindow() == previous || (SetForegroundWindow(previous) && GetForegroundWindow() == previous));
             }
-            try { worker.Send(new { id, allow }); }
+            try { worker.Send(new { id, allow, choice }); }
             catch (System.IO.IOException) { Stop(); }
         }
 

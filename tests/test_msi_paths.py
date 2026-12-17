@@ -4,24 +4,18 @@ import os
 import shutil
 import subprocess
 import sys
-from pathlib import Path
 
 import pytest
 
-SCRIPT = Path("clients/windows/packaging/build-msi.ps1")
+from msi_fixture import stage_checkout
 
 
 @pytest.mark.skipif(sys.platform != "win32" and not shutil.which("pwsh"), reason="needs PowerShell")
 @pytest.mark.parametrize("checkout", ["plain", "build[2026]"])
 def test_msi_uses_literal_checkout_paths(tmp_path, checkout):
     root = tmp_path / checkout
-    script = root / SCRIPT
-    script.parent.mkdir(parents=True)
-    shutil.copyfile(Path(__file__).resolve().parents[1] / SCRIPT, script)
-    exe = root / "clients/target/release/freefall-windows.exe"
-    exe.parent.mkdir(parents=True)
-    exe.write_bytes(b"fixture")
-    stage = script.parent / "out/stage"
+    exe = stage_checkout(root)
+    stage = root / "clients/windows/packaging/out/stage"
     stage.mkdir(parents=True)
     stale = stage / "stale.txt"
     stale.touch()
@@ -53,3 +47,4 @@ def test_msi_uses_literal_checkout_paths(tmp_path, checkout):
     )
     assert not stale.exists()
     assert (stage / "bin" / exe.name).read_bytes() == b"fixture"
+    assert (stage / "bin/Freefall.exe").read_text() == "desktop"

@@ -1,4 +1,4 @@
-"""One local desktop request per process. UTF-8 JSON lines over inherited pipes only."""
+"""Local desktop sessions. UTF-8 JSON lines over inherited pipes only."""
 
 from __future__ import annotations
 
@@ -23,12 +23,11 @@ from .config import DEFAULT_BASE_URLS, DEFAULT_KEY_ENVS, check_base_url, load_co
 from .desktop_keys import update_key, use_key
 from .providers import VENDORS
 from .redact import redact
-from .window_session import WindowId
+from .window_session import MAX_WINDOWS, WindowId
 
 # Bounded UTF-8 request including the optional recent turns and escaped text.
 MAX_LINE = 128 * 1024
 DEMO = "fake:demo"
-MAX_WINDOWS = 4  # Keep the complete sharing scope reviewable in one prompt.
 
 
 def _shared_bailian_workspace(values):
@@ -97,9 +96,15 @@ def project_env(path: Path):
 
 
 def model_catalog(selected):
-    defaults = [DEMO, selected, load_config().provider, *DEFAULT_PING_MODELS.values()]
+    from .desktop_library import Library
+
+    cfg = load_config()
+    settings, storage_error = Library(cfg.data_dir).startup()
+    defaults = [DEMO, selected, cfg.provider, *DEFAULT_PING_MODELS.values()]
     return dict(
         type="models",
+        settings=settings,
+        storage_error=storage_error,
         max_windows=MAX_WINDOWS,
         options=list(dict.fromkeys(defaults)),
         selected=selected,
@@ -118,11 +123,15 @@ def prepare(data):
     background = data.get("background", False)
     if not isinstance(realtime, bool) or not isinstance(model, str) or (model and not realtime):
         raise ValueError("无效的 Live 设置")
+    drive = data.get("live_drive", False)
+    vision = data.get("vision", False)
+    if type(drive) is not bool or type(vision) is not bool or (drive and not realtime):
+        raise ValueError("无效的实时控制设置")
     if realtime:
         from .live import LIVE_VENDORS
 
-        if live or guide == background:
-            raise ValueError("Live 需要选择指导或单窗口操作")
+        if live is not drive or sum(v is True for v in (guide, background, drive)) != 1 or (drive and not model):
+            raise ValueError("Live 需要明确选择指导、窗口操作或全局控制")
         if background and (not model or data.get("uia") is not True):
             raise ValueError("Live 单窗口操作需要实时模型和控件服务")
         if model:
@@ -152,6 +161,8 @@ def prepare(data):
     if not isinstance(spec, str) or split_spec(spec)[0] not in VENDORS:
         raise ValueError("Use vendor:model")
     scripted = split_spec(spec)[0] == "fake"
+    if vision and (scripted or not model):
+        raise ValueError("视觉辅助需要实时模型和支持图片的规划模型")
     if scripted and (live or guide or background or spec != DEMO) and not model:
         raise ValueError("Demo is available only in preview")
     live = live or background
@@ -163,6 +174,7 @@ def prepare(data):
     args.background = background
     args.realtime = realtime
     args.live_model = model
+    args.vision = vision
     args.memory = data.get("memory") is True and not scripted and not model
     args.history = data.get("history") if args.memory else None
     args.quiet = True
@@ -182,13 +194,18 @@ class Desktop:
     def __init__(self, send):
         self.send = send
         self.pending = None
+        self.choice_count = 0
         self.task = None
         self.switch = None
         self.conversation = None
         self.annotations = ""
+        self.journal = None
+        self.long_hint = ""
         self.controls = self.query = None
         self.active_window = 1
         self.cancel_job = None
+        self.session = None
+        self.targets = []
         self.speech = asyncio.Queue(maxsize=1)
 
     async def automation(self, **request):
@@ -210,6 +227,9 @@ class Desktop:
             self.query = None
 
     def restore(self, args, cfg, display, provider, brain):
+        if self.long_hint:
+            brain.hints.append(self.long_hint)
+            brain.private_hints.append(self.long_hint)
         if not args.memory:
             return
         from .desktop_history import Conversation
@@ -253,16 +273,25 @@ class Desktop:
         elif self.pending:
             token, answer = self.pending
             if message.get("id") == token and not answer.done():
-                answer.set_result(message.get("allow") is True)
+                allowed = message.get("allow") is True
+                if self.choice_count:
+                    choice = message.get("choice")
+                    valid = type(choice) is int and 0 <= choice < self.choice_count
+                    answer.set_result(choice if allowed and valid else None)
+                else:
+                    answer.set_result(allowed)
 
-    async def ask(self, prompt, timeout=60, *, action=False, window=None):
+    async def ask(self, prompt, timeout=60, *, action=False, window=None, choices=()):
         if self.pending is not None:
             return False
         token = secrets.token_hex(16)
         answer = asyncio.get_running_loop().create_future()
         self.pending = token, answer
+        self.choice_count = len(choices)
         try:
             event = {"type": "confirm", "text": prompt, "id": token, "action": action}
+            if choices:
+                event["choices"] = choices
             if window is not None:
                 event["window"] = window
             self.send(event)
@@ -272,10 +301,18 @@ class Desktop:
             return False
         finally:
             self.pending = None
+            self.choice_count = 0
             self.send({"type": "dismiss", "id": token})
 
     async def confirm(self, cmd, verdict):
-        effect = "将替换输入框中的全部内容。\n" if cmd.verb == "el_type" else ""
+        effect = ""
+        if cmd.verb == "el_type":
+            scope = cmd.args.get("element", {}).get("edit")
+            effect = {
+                "word": "将替换 Word 正文选区，空选区会在光标处插入。",
+                "cells": "将以纯文本覆盖 Excel 所选矩形区域，制表符分列，换行分行。",
+                "slide": "将替换 PowerPoint 所选文本框的全部文字。",
+            }.get(scope, "将替换输入框中的全部内容。") + "\n"
         if el := cmd.args.get("element"):
             effect += f"窗口画面中的位置 ({el['x']}, {el['y']})，大小 {el['w']} × {el['h']}\n"
         return await self.ask(f"{effect}{describe_command(cmd)}\n{verdict.reason}", action=True)
@@ -381,8 +418,43 @@ class Desktop:
 
     async def run(self, data):
         args, cfg = prepare(data)
+        if data.get("replay") and (args.live or args.realtime or args.guide):
+            raise ValueError("历史任务仅支持预演")
+        if (data.get("long_memory") is True or data.get("archive") is True) and (
+            args.live_model or split_spec(cfg.provider)[0] != "fake"
+        ):
+            from .desktop_library import Journal
+
+            self.journal = Journal(args, cfg, data)
+            output = self.send
+
+            def track(event):
+                if event["type"] in {"result", "cancelled"}:
+                    self.journal.status = event.get("status", "cancelled")
+                if event["type"] in {"scope", "job"}:
+                    self.journal.step(event["type"], event.get("state", str(event.get("window", ""))))
+                output(event)
+
+            self.send = track
+            try:
+                return await self._run(args, cfg, data)
+            except asyncio.CancelledError:
+                self.journal.status = "stopped"
+                raise
+            finally:
+                self.send = output
+                try:
+                    await asyncio.to_thread(self.journal.finish)
+                except Exception:
+                    self.send(dict(type="storage_error", text="本次记录保存失败，请检查本地存储"))
+        return await self._run(args, cfg, data)
+
+    async def _run(self, args, cfg, data):
+        self.vision = args.vision
         if not args.live_model:
             use_key(cfg, data.get("key"), saved=data.get("saved") is True)
+        if self.journal and not args.live_model:
+            self.long_hint = await asyncio.to_thread(self.journal.hint, args.window)
         if args.realtime:
             from .audio.stt import voice_stays_local
 
@@ -390,12 +462,14 @@ class Desktop:
                 raise ValueError("当前语音隐私设置禁止向云端发送麦克风音频")
             scope = "所选窗口" if args.window else "整个屏幕"
             sharing = "持续发送麦克风原声和变化的画面" if args.live_model else "持续本地听写，每次识别完成发送文字与当前画面"
-            mode = "单窗口操作" if args.background else "指导"
+            mode = "单窗口操作" if args.background else "全局控制" if args.live else "指导"
             if args.partners:
                 mode = "跨窗口协作"
                 scope = f"共 {len(args.partners) + 1} 个窗口，每次仅共享当前窗口，切换需确认，模型会保留之前的上下文"
             if args.background:
                 sharing += "，可查询窗口控件名称和位置"
+            if args.vision:
+                sharing += f"。开启视觉辅助后，定位、核验和委派时也会向 {cfg.provider} 发送当前画面"
             prompt = (
                 f"Live {mode} · {args.live_model or cfg.provider}\n{scope} · {sharing}。"
                 f"\n最长 {cfg.max_seconds:g} 秒，连按两次 Esc 结束。"
@@ -405,23 +479,66 @@ class Desktop:
                 return 1
         prompt = "允许在选定窗口中后台操作？" if args.background else "允许本次任务控制鼠标和键盘？"
         if args.realtime:
-            prompt += "仅限控件操作，每一步都需确认。说话可撤销待确认的操作。"
+            if args.background:
+                prompt += "仅限控件操作和窗口内滚动。"
+            prompt += "每一步都需确认。说话可撤销待确认的操作。"
         if args.live and not await self.ask(f"{args.live_model or cfg.provider} · {prompt}\n{args.text}"):
             self.send({"type": "cancelled"})
             return 1
-        if args.window is None:
-            return await _run_async(args, cfg, desktop=self)
+        from .server.session import Session
 
+        # Embed the same session owner used by the socket client. Input and
+        # confirmation stay on the private desktop channel, never a TCP port.
+        self.session = Session(cfg)
+        self.session.platform = "windows"
+        if args.background:
+            self.session.mode = "background"
+        elif args.live:
+            self.session.mode = "drive"
+        elif args.guide:
+            self.session.mode = "guide"
+        try:
+            if args.window is None:
+                return await _run_async(args, cfg, desktop=self)
+            return await self.run_window(args, cfg, data)
+        finally:
+            await self.session.close()
+
+    async def discover(self):
+        from .window_session import bind, choices, related
+
+        if not self.targets or len(self.targets) >= MAX_WINDOWS:
+            return False
+        current = self.targets[self.active_window - 1]
+        selected = [t.identity for t in self.targets]
+        async with asyncio.timeout(5):
+            options = await asyncio.to_thread(choices)
+        # Only the local picker sees captions. Discovery grants no access to pixels.
+        candidates = list(related(current.identity, selected, options))
+        if not candidates:
+            return False
+        labels = [f"{' '.join(item['title'].split())} · {item['window']['hwnd']}" for item in candidates]
+        choice = await self.ask("选择要加入的同一应用窗口。共享前仍需确认切换。", choices=labels)
+        if type(choice) is not int:
+            return False
+        candidate = candidates[choice]
+        window = WindowId.parse(candidate["window"])
+        title = labels[choice]
+        self.targets.append(bind(window))
+        self.send(dict(type="added", title=title, identity=candidate["window"]))
+        return True
+
+    async def run_window(self, args, cfg, data):
         from .capture.window_win import WindowCapture
         from .window_session import bind
 
-        args.targets = [bind(item) for item in [args.window, *args.partners]]
+        self.targets = args.targets = [bind(item) for item in [args.window, *args.partners]]
         args.capture = WindowCapture(args.targets[0])
         try:
             if data.get("uia") is True:
                 from .desktop_automation import Controls
 
-                self.controls = Controls(self.automation, args.capture.target.display)
+                self.controls = Controls(self.automation, args.capture.target.display, args.capture)
             return await _run_async(args, cfg, desktop=self)
         finally:
             args.capture.close()
@@ -461,6 +578,12 @@ async def session(ui, fd):
     first = await anext(source, None)
     if first is None:
         return 1
+    if isinstance(first, dict) and "library" in first:
+        from .desktop_library import Library
+
+        cfg = load_config(overrides={"provider": first["provider"]})
+        Library(cfg.data_dir).respond(first, cfg, ui.send)
+        return 0
     if isinstance(first, dict) and "credential" in first:
         cfg = load_config(overrides={"provider": first["provider"]})
         update_key(cfg, first["credential"], first.get("key"))
@@ -487,6 +610,52 @@ async def session(ui, fd):
         await asyncio.gather(reader, return_exceptions=True)
 
 
+async def serve(send, source, env_path):
+    """One private WPF pipe, one active session. Never replay a request on failure."""
+    current = None
+    sequence = 0
+
+    async def run(ui, request, seq):
+        nonlocal current
+        code = 1
+        key = "FREEFALL_DESKTOP_KEY"
+        previous = os.getenv(key)
+        try:
+            with project_env(env_path):
+                code = await ui.run(request)
+        except asyncio.CancelledError:
+            send(dict(type="cancelled"))
+        except Exception as exc:
+            send(dict(type="error", text=redact(str(exc))[:1024]))
+        finally:
+            if previous is None:
+                os.environ.pop(key, None)
+            else:
+                os.environ[key] = previous
+            current = None
+            send(dict(type="end", seq=seq, code=code))
+
+    try:
+        async for message in source:
+            if not isinstance(message, dict) or type(message.get("seq")) is not int:
+                raise ValueError("Invalid desktop request")
+            if "request" in message:
+                if message["seq"] != sequence + 1 or current is not None:
+                    raise ValueError("Overlapping or stale desktop request")
+                sequence = message["seq"]
+                current = Desktop(send)
+                current.task = asyncio.create_task(run(current, message.pop("request"), sequence))
+                # A stop may already be buffered immediately behind the request.
+                await asyncio.sleep(0)
+            elif current and message["seq"] == sequence and not current.task.done():
+                current.receive(message.pop("control", None))
+    finally:
+        if current:
+            current.stop()
+            await asyncio.gather(current.task, return_exceptions=True)
+    return 0
+
+
 def main():
     channel = sys.stdout
     sys.stdout = sys.stderr  # never interpret a provider's console output as UI events
@@ -505,6 +674,8 @@ def main():
         # never implicitly trust a .env in an arbitrary working directory.
         config = nullcontext(DEMO)
         if options[:1] == ["--project-env"]:
+            if options[1:] == ["--serve"]:
+                return asyncio.run(serve(send, messages(sys.stdin.fileno()), Path.cwd() / ".env"))
             config = project_env(Path.cwd() / ".env")
             options = options[1:]
         with config as selected:

@@ -118,3 +118,26 @@ def test_provider_can_publish_more_controls_on_a_static_frame():
         assert refreshed is not first and len(reads) == 3
 
     asyncio.run(run())
+
+
+def test_selection_schema_and_literal_table_delivery(monkeypatch):
+    monkeypatch.setattr("freefall.desktop_automation.PROVIDER_SETTLE_S", 0)
+
+    async def run():
+        rows = [dict(BUTTON, role="AXTextField", edit="cells", actions=["type"], ancestor="Sheet A"),
+                dict(BUTTON, n=2, edit="invalid", selected=False, readable="yes", actions=["press"])]
+        calls = []
+
+        async def rpc(**request):
+            calls.append(request)
+            return {"elements": rows} if request["op"] == "read" else {"ok": True, "verified": True}
+
+        controls = Controls(rpc, DISPLAY)
+        table = await controls.wait_for(1, 400, 300)
+        assert "edit=cells" in table.lines()[0] and "Sheet A" in table.lines()[0]
+        assert "unselected" in table.lines()[1] and "edit" not in table.get(2) and "readable" not in table.get(2)
+        cmd = parse_line(r'type #1 "a\tb\nc\td"', elements=table)
+        assert await controls.execute(cmd) is None and controls.verified is cmd
+        assert calls[-1]["text"] == "a\tb\nc\td"
+
+    asyncio.run(run())

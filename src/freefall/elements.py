@@ -125,6 +125,12 @@ class ElementTable:
                 line += " (disabled)"
             elif "actions" in el:
                 line += " (" + ("/".join(el["actions"]) or "read-only") + ")"
+            if "selected" in el:
+                line += " (selected)" if el["selected"] else " (unselected)"
+            if el.get("edit"):
+                line += f" (edit={el['edit']})"
+            if "actions" in el and el.get("ancestor"):
+                line += " in " + quote(el["ancestor"][:PROMPT_VALUE_CHARS])
             if el.get("layer"):
                 line += f" (in open {el['layer']})"
             out.append(f"{line} @{cx},{cy}")

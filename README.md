@@ -27,10 +27,13 @@ macOS 14 or later. Windows and Linux are in preview: a Windows MSI (not signed y
 On Windows, the [desktop preview in this checkout](clients/windows/README.md#desktop-preview)
 adds a tray app, push-to-talk dictation, local spoken replies, a floating
 pointer, Live voice guidance, optional follow-up questions, private window
-capture and consent-based background control. Live can switch between
-approved windows and delegate multi-step tasks to the configured planner.
-UI Automation lets annotations follow controls as they move. Build it with PowerShell
-and the project Python environment.
+capture and consent-based background control. Live can delegate ordered tasks
+across approved windows. Private capture follows window moves and resizes.
+A separate Live Drive mode supports confirmed mouse and keyboard input.
+UI Automation lets annotations follow controls as they move. The desktop
+client also supports Office selection editing, web and Feishu controls,
+and [optional memory and task history](clients/windows/README.md#memory-and-task-history).
+Build it with PowerShell and the project Python environment.
 
 <p>
   <a href="https://github.com/walidboulanouar/freefall/releases/latest/download/Freefall-macOS.dmg"><img src="https://img.shields.io/badge/Download-Freefall%20for%20macOS-black?style=for-the-badge&logo=apple" alt="Download Freefall for macOS (DMG)"></a>

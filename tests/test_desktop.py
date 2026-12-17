@@ -179,3 +179,55 @@ def test_desktop_planner_obeys_mode_and_denial(monkeypatch, tmp_path, guide):
     else:
         assert len(prompts) == 2
         assert "hello" in prompts[1]["text"]
+
+
+def test_persistent_desktop_host_reloads_env_and_isolates_requests(monkeypatch, tmp_path):
+    from freefall.desktop import serve
+
+    seen, events = [], []
+    path = tmp_path / ".env"
+    monkeypatch.delenv("FREEFALL_DESKTOP_KEY", raising=False)
+
+    async def task(ui, request):
+        seen.append((ui, os.getenv("FREEFALL_PROVIDER"), os.getenv("FREEFALL_DESKTOP_KEY")))
+        os.environ["FREEFALL_DESKTOP_KEY"] = "one-turn-test"
+        if request == 1:
+            raise ValueError("first failed")
+        return 0
+
+    async def source():
+        for seq in (1, 2):
+            path.write_text(f"FREEFALL_PROVIDER=ollama:test{seq}", encoding="utf-8")
+            yield dict(request=seq, seq=seq)
+            while not events or events[-1].get("seq") != seq:
+                await asyncio.sleep(0.01)
+
+    monkeypatch.setattr(Desktop, "run", task)
+    asyncio.run(asyncio.wait_for(serve(events.append, source(), path), 3))
+    assert seen[0][0] is not seen[1][0]
+    assert [s[1:] for s in seen] == [("ollama:test1", None), ("ollama:test2", None)]
+    assert [e["code"] for e in events if e["type"] == "end"] == [1, 0]
+    assert "FREEFALL_DESKTOP_KEY" not in os.environ
+
+
+def test_host_ignores_old_consent_and_cancel_does_not_stop_the_next_session(tmp_path):
+    from freefall.desktop import serve
+
+    events = []
+
+    async def source():
+        for seq in (1, 2):
+            yield dict(seq=seq, request=dict(provider="ollama:vision", text="任务", live=True))
+            while not events or events[-1]["type"] != "confirm":
+                await asyncio.sleep(0.01)
+            if seq == 2:
+                yield dict(seq=1, control=dict(id=events[-1]["id"], allow=True))
+                yield dict(seq=1, control=dict(stop=True))
+                await asyncio.sleep(0)
+                assert events[-1]["type"] == "confirm"
+            yield dict(seq=seq, control=dict(stop=True))
+            while events[-1].get("seq") != seq:
+                await asyncio.sleep(0.01)
+
+    asyncio.run(asyncio.wait_for(serve(events.append, source(), tmp_path / ".env"), 3))
+    assert [e["type"] for e in events] == ["confirm", "dismiss", "cancelled", "end"] * 2

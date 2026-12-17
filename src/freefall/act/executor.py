@@ -48,6 +48,13 @@ class Executor:
 
     async def execute(self, cmd: Command, frame: Frame | None) -> ExecResult:
         res = ExecResult(cmd)
+        bind_frame = getattr(self.backend, "bind_frame", None)
+        if bind_frame and self.live and cmd.verb in ELEMENT_VERBS | INPUT_VERBS:
+            try:
+                bind_frame(frame)
+            except Exception as exc:
+                res.error = str(exc)
+                return res
         if cmd.verb in ELEMENT_VERBS:
             # Only a client that sent the element table can act on its ids.
             if self.elements is None:

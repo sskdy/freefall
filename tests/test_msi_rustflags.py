@@ -4,23 +4,17 @@ import os
 import shutil
 import subprocess
 import sys
-from pathlib import Path
 
 import pytest
 
-SCRIPT = Path("clients/windows/packaging/build-msi.ps1")
+from msi_fixture import stage_checkout
 
 
 @pytest.mark.skipif(sys.platform != "win32" and not shutil.which("pwsh"), reason="needs PowerShell")
 @pytest.mark.parametrize("original", [None, "-C debuginfo=2"])
 @pytest.mark.parametrize("outcome", ["success", "failure", "throw"])
 def test_msi_restores_rustflags(tmp_path, original, outcome):
-    script = tmp_path / SCRIPT
-    script.parent.mkdir(parents=True)
-    shutil.copyfile(Path(__file__).resolve().parents[1] / SCRIPT, script)
-    client = tmp_path / "clients/target/release/freefall-windows.exe"
-    client.parent.mkdir(parents=True)
-    client.write_bytes(b"fixture")
+    stage_checkout(tmp_path)
     env = dict(os.environ, CARGO_OUTCOME=outcome)
     if original is None:
         env.pop("RUSTFLAGS", None)

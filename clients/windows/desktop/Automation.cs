@@ -49,7 +49,22 @@ namespace Freefall
 
         static CacheRequest Capabilities()
         {
-            var cache = new CacheRequest();
+            var cache = new CacheRequest { TreeFilter = System.Windows.Automation.Automation.RawViewCondition };
+            // Fetch properties with the traversal, avoiding multiple cross-process
+            // calls per node. Current() refreshes this cache before every action.
+            cache.Add(AutomationElement.ProcessIdProperty);
+            cache.Add(AutomationElement.NativeWindowHandleProperty);
+            cache.Add(AutomationElement.IsPasswordProperty);
+            cache.Add(AutomationElement.IsOffscreenProperty);
+            cache.Add(AutomationElement.ControlTypeProperty);
+            cache.Add(AutomationElement.BoundingRectangleProperty);
+            cache.Add(AutomationElement.NameProperty);
+            cache.Add(AutomationElement.AutomationIdProperty);
+            cache.Add(AutomationElement.IsEnabledProperty);
+            cache.Add(AutomationElement.IsContentElementProperty);
+            cache.Add(AutomationElement.IsKeyboardFocusableProperty);
+            cache.Add(SelectionItemPattern.IsSelectedProperty);
+            cache.Add(AutomationElement.IsTextPatternAvailableProperty);
             foreach (var pair in pressPatterns) cache.Add(pair.Key);
             cache.Add(AutomationElement.IsValuePatternAvailableProperty);
             cache.Add(ValuePattern.IsReadOnlyProperty);
@@ -67,7 +82,8 @@ namespace Freefall
             public ControlType Kind;
             public string Name, Role, Id;
             public AutomationPattern Press;
-            public bool Writable;
+            public bool Writable, Readable;
+            public bool? Selected;
             public Rect Box;
         }
 
@@ -76,8 +92,9 @@ namespace Freefall
         int pid;
         Rect original;
         string table;
-        Spreadsheet spreadsheet;
-        readonly TreeWalker walker = TreeWalker.ControlViewWalker;
+        OfficePane office;
+        string selection;
+        readonly TreeWalker walker = TreeWalker.RawViewWalker;
 
         Rect VerifyWindow(Map window)
         {
@@ -100,7 +117,7 @@ namespace Freefall
 
         Target Inspect(AutomationElement node, Rect root)
         {
-            var info = node.Current;
+            var info = node.Cached;
             if (info.ProcessId != pid || info.IsPassword || info.IsOffscreen) return null;
             var kind = info.ControlType;
             Rect box = info.BoundingRectangle;
@@ -110,12 +127,19 @@ namespace Freefall
             bool writable = field && false.Equals(node.GetCachedPropertyValue(ValuePattern.IsReadOnlyProperty, true));
             string role;
             if (!roles.TryGetValue(kind, out role)) {
-                if (!field && press == null) return null;
-                role = field ? "AXTextField" : press == TogglePattern.Pattern ? "AXCheckBox" :
-                    press == SelectionItemPattern.Pattern ? "AXRow" :
-                    press == ExpandCollapsePattern.Pattern ? "AXDisclosureTriangle" : "AXButton";
+                if (!field && press == null) {
+                    if (String.IsNullOrWhiteSpace(info.Name) || !info.IsContentElement && !info.IsKeyboardFocusable) return null;
+                    role = "AXGroup";
+                } else {
+                    role = field ? "AXTextField" : press == TogglePattern.Pattern ? "AXCheckBox" :
+                        press == SelectionItemPattern.Pattern ? "AXRow" :
+                        press == ExpandCollapsePattern.Pattern ? "AXDisclosureTriangle" : "AXButton";
+                }
             }
             return new Target { Node = node, Runtime = node.GetRuntimeId(), Kind = kind, Role = role,
+                Selected = node.GetCachedPropertyValue(SelectionItemPattern.IsSelectedProperty, true) as bool?,
+                Readable = (kind == ControlType.Edit || kind == ControlType.Document) &&
+                    true.Equals(node.GetCachedPropertyValue(AutomationElement.IsTextPatternAvailableProperty)),
                 Press = press, Writable = writable, Name = info.Name ?? "", Id = info.AutomationId ?? "", Box = box };
         }
 
@@ -149,46 +173,66 @@ namespace Freefall
         object Read(Map request, Rect root)
         {
             var b = ((ArrayList)request["bounds"]).Cast<object>().Select(Convert.ToDouble).ToArray();
-            if (root != new Rect(b[0], b[1], b[2], b[3])) throw new InvalidOperationException();
+            if (root != new Rect(b[0], b[1], b[2], b[3])) return new { error = "window_changed" };
             var keep = new HashSet<string>(((ArrayList)request["keep"]).Cast<string>());
             foreach (var id in targets.Keys.Where(id => !keep.Contains(id)).ToArray()) targets.Remove(id);
             original = root;
             table = (string)request["table"];
-            spreadsheet = Spreadsheet.Bind(handle, pid);
+            office = OfficePane.Bind(handle, pid);
+            selection = null;
             // Carry the nearest labelled control through layout-only nodes.
             // Many providers expose its caption again as a nested Text node.
             var nodes = new Queue<Tuple<AutomationElement, Target>>();
             var rows = new List<object>();
             nodes.Enqueue(Tuple.Create(AutomationElement.FromHandle(handle), (Target)null));
             int limit = (int)request["limit"], visited = 0;
+            NativeRect r;
+            if (office != null && office.Edit != null && limit > 0 && GetWindowRect(office.Pane, out r)) {
+                var pane = Rect.Intersect(root, new Rect(r.Left, r.Top, r.Right-r.Left, r.Bottom-r.Top));
+                if (!pane.IsEmpty && pane.Width > 0 && pane.Height > 0) {
+                    selection = table + ":1";
+                    rows.Add(new { n = 1, role = "AXTextField", actions = new[] { "type" },
+                        edit = office.Edit, title = office.Label, enabled = true,
+                        x = pane.Left-root.Left, y = pane.Top-root.Top, w = pane.Width, h = pane.Height });
+                }
+            }
             // Breadth-first with independent caps on visited providers and results.
             var clock = Stopwatch.StartNew();
             while (nodes.Count > 0 && rows.Count < limit && visited < limit * 4 && clock.ElapsedMilliseconds < 1200) {
                 var entry = nodes.Dequeue();
                 var parent = entry.Item1;
                 var owner = entry.Item2;
-                if (parent.Current.ProcessId != pid || parent.Current.IsPassword) continue;
-                for (var node = walker.GetFirstChild(parent, capabilities); node != null; node = walker.GetNextSibling(node, capabilities)) {
-                    if (++visited > limit * 4 || rows.Count >= limit || clock.ElapsedMilliseconds >= 1200) break;
-                    if (node.Current.ProcessId != pid || node.Current.IsPassword) continue;
-                    if (node.Current.ControlType == ControlType.TitleBar) continue;
-                    Target t = Inspect(node, root);
-                    if (t != null && !Inside(node)) continue;
-                    nodes.Enqueue(Tuple.Create(node, t != null && t.Name.Length > 0 ? t : owner));
-                    if (t == null) continue;
-                    if (t.Kind == ControlType.Text && t.Press == null && !t.Writable && owner != null &&
-                        owner.Name == t.Name && owner.Box.Contains(t.Box)) continue;
-                    int n = rows.Count + 1;
-                    targets.Add(table + ":" + n, t);
-                    var actions = new List<string>();
-                    if (t.Press != null) actions.Add("press");
-                    if (t.Writable) actions.Add("type");
-                    string label = String.IsNullOrWhiteSpace(t.Name) ? t.Id : t.Name;
-                    string role = spreadsheet != null && t.Kind == ControlType.DataItem && t.Writable ? "AXCell" : t.Role;
-                    rows.Add(new { n, role, actions, title = label.Substring(0, Math.Min(96, label.Length)),
-                        enabled = node.Current.IsEnabled, x = t.Box.Left-root.Left, y = t.Box.Top-root.Top,
-                        w = t.Box.Width, h = t.Box.Height });
-                }
+                // Web views can replace an entire subtree while it is being enumerated.
+                // Skip that stale branch and continue with the other queued containers.
+                try {
+                    if (parent.Current.ProcessId != pid || parent.Current.IsPassword) continue;
+                    for (var node = walker.GetFirstChild(parent, capabilities); node != null; node = walker.GetNextSibling(node, capabilities)) {
+                        if (++visited > limit * 4 || rows.Count >= limit || clock.ElapsedMilliseconds >= 1200) break;
+                        var info = node.Cached;
+                        if (info.ProcessId != pid || info.IsPassword || info.ControlType == ControlType.TitleBar) continue;
+                        // Breadth-first descent starts at the verified root. Check
+                        // each HWND boundary once. Virtual descendants inherit it.
+                        if (info.NativeWindowHandle != 0 && GetAncestor(new IntPtr(info.NativeWindowHandle), 2) != handle) continue;
+                        Target t = Inspect(node, root);
+                        nodes.Enqueue(Tuple.Create(node, t != null && t.Name.Length > 0 ? t : owner));
+                        if (t == null) continue;
+                        if (t.Kind == ControlType.Text && t.Press == null && !t.Writable && owner != null &&
+                            owner.Name == t.Name && owner.Box.Contains(t.Box)) continue;
+                        int n = rows.Count + 1;
+                        targets.Add(table + ":" + n, t);
+                        var actions = new List<string>();
+                        if (t.Press != null) actions.Add("press");
+                        if (t.Writable) actions.Add("type");
+                        string label = String.IsNullOrWhiteSpace(t.Name) ? t.Id : t.Name;
+                        string role = office != null && office.IsSheet && t.Kind == ControlType.DataItem && t.Writable ? "AXCell" : t.Role;
+                        rows.Add(new { n, role, actions, selected = t.Selected, readable = t.Readable,
+                            ancestor = owner == null ? "" : owner.Name.Substring(0, Math.Min(96, owner.Name.Length)),
+                            title = label.Substring(0, Math.Min(96, label.Length)),
+                            enabled = info.IsEnabled, x = t.Box.Left-root.Left, y = t.Box.Top-root.Top,
+                            w = t.Box.Width, h = t.Box.Height });
+                    }
+                } catch (ElementNotAvailableException) { }
+                  catch (COMException) { }
             }
             return new { elements = rows };
         }
@@ -211,13 +255,20 @@ namespace Freefall
         object Action(Map request, string op, Rect root)
         {
             string id = (string)request["anchor"];
+            if (selection != null && id == selection && op == "el_type" && root == original) {
+                string reason = office.ReplaceSelection((string)request["text"]);
+                if (reason != null) return new { error = reason };
+                selection = null;
+                return new { ok = true, verified = true };
+            }
             Target t = Current(id, root);
             if (root != original || t == null || !id.StartsWith(table + ":", StringComparison.Ordinal) ||
                 t.Box != targets[id].Box || !t.Node.Current.IsEnabled) return new { error = "stale_target" };
+            if (op == "validate") return new { ok = true };
             if ((op == "el_type" && !t.Writable) || (op == "el_press" && t.Press == null))
                 return new { error = "unsupported_pattern" };
-            if (op == "el_type" && spreadsheet != null && t.Kind == ControlType.DataItem) {
-                string error = spreadsheet.Replace(t.Box, t.Name, (string)request["text"]);
+            if (op == "el_type" && office != null && office.IsSheet && t.Kind == ControlType.DataItem) {
+                string error = office.Replace(t.Box, t.Name, (string)request["text"]);
                 if (error != null) return new { error };
                 return new { ok = true, verified = true };
             }
@@ -232,6 +283,16 @@ namespace Freefall
                 return new { hwnd = info.NativeWindowHandle,
                     bounds = new[] { t.Box.Left, t.Box.Top, t.Box.Right, t.Box.Bottom } };
             object pattern;
+            if (op == "read_text" && t.Readable && t.Node.TryGetCurrentPattern(TextPattern.Pattern, out pattern)) {
+                const int MaxVisibleChars = 1500;
+                var visible = new StringBuilder();
+                foreach (var range in ((TextPattern)pattern).GetVisibleRanges().Take(16)) {
+                    if (visible.Length >= MaxVisibleChars) break;
+                    visible.Append(range.GetText(MaxVisibleChars - visible.Length));
+                }
+                if (Current(id, root) == null) return new { error = "stale_target" };
+                return new { ok = true, text = visible.ToString() };
+            }
             if (op == "el_type" && t.Node.TryGetCurrentPattern(ValuePattern.Pattern, out pattern)) {
                 var value = (ValuePattern)pattern;
                 if (value.Current.IsReadOnly) return new { error = "read_only" };
@@ -248,7 +309,16 @@ namespace Freefall
                 return new { error = "unverified_value" };
             } else if (op == "el_press" && t.Node.TryGetCurrentPattern(t.Press, out pattern)) {
                 if (pattern is TogglePattern) ((TogglePattern)pattern).Toggle();
-                else if (pattern is SelectionItemPattern) ((SelectionItemPattern)pattern).Select();
+                else if (pattern is SelectionItemPattern) {
+                    var item = (SelectionItemPattern)pattern;
+                    item.Select();
+                    var timer = Stopwatch.StartNew();
+                    do {
+                        if (item.Current.IsSelected) return new { ok = true, verified = true };
+                        Thread.Sleep(ReadbackPollMs);
+                    } while (timer.ElapsedMilliseconds < ReadbackMs);
+                    return new { error = "unverified_selection" };
+                }
                 else if (pattern is InvokePattern) ((InvokePattern)pattern).Invoke();
                 else if (pattern is ExpandCollapsePattern) {
                     var p = (ExpandCollapsePattern)pattern;

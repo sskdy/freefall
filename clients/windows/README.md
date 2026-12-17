@@ -3,9 +3,11 @@
 ## Desktop preview
 
 The Chinese-language desktop app uses WPF and the existing Windows Python
-capture, planner, safety gate and input backends. It starts a worker per
-request over private pipes. No separate server or Rust compiler is needed
-for this source build. Use Windows x64 with .NET Framework 4.8, CPython
+capture, planner, safety gate and input backends. The desktop app keeps a local Python process
+on a private pipe. Each request creates a fresh Brain session with its own
+task store, capture buffer, credentials and consent. The process reloads
+the project environment for each request and exits when the pipe closes.
+No separate server or Rust compiler is needed for this source build. Use Windows x64 with .NET Framework 4.8, CPython
 3.11+ and uv. From the repository root in PowerShell, skip the first two
 commands if the project environment is already installed.
 
@@ -83,18 +85,49 @@ Without a configured default the app starts in offline demo mode. Keep
 - **Esc twice** stops a running task. The tray menu also has a stop command.
   Input hooks may miss keys while an elevated application has focus.
 - **只共享一个窗口** limits preview, guide, Live or background to the selected
-  top-level window. Separate dialogs are outside that scope. Keep the window
-  visible, in place and at the same size. A change of owner, movement,
-  minimization, a blank frame or a capture timeout stops sharing without
-  falling back to screen capture. Hardware-accelerated apps may return
+  top-level window. Capture follows moves and resizes of the same window.
+  A change in geometry invalidates old control references. Wait for a stable
+  frame and find the control again. A change of owner, minimization, a blank
+  frame or a capture timeout stops sharing without falling back to screen capture. Hardware-accelerated apps may return
   incomplete frames. Use preview to check compatibility. The dedicated
   capture process handles one frame at a time with a two-second response
   timeout and a 5120 × 2880 pixel budget. Global control requires full
   display capture. With window sharing off the configured display is used
   (by default the display under the pointer at startup). Real models receive
-  screenshots and task text, including in preview. Only the ten most recent non-demo
-  requests are kept for reuse until exit. Explicitly enabling session logs
-  writes additional local events under the configured data directory.
+  screenshots and task text, including in preview. The quick picker holds the
+  ten latest non-demo requests until exit.
+
+### Memory and task history
+
+Open **记忆与历史** in the header. Both switches start off. Choose
+**保存设置** to persist them independently. Turning a switch off leaves
+existing records on disk. Delete individual entries or clear either collection
+in its own tab. **新对话** resets the current conversation only.
+
+- **启用长期记忆** sends the selected planner a bounded context of explicit
+  preferences, application notes and successful or answered user requests.
+  Use **偏好与应用备注** to save a preference or promote a recent task.
+  Select a window first to save a note for its application. Preferences
+  follow the model and endpoint. Application notes and recent tasks also use
+  the verified executable path. All windows of the same executable share
+  that scope, including different browser profiles and Feishu accounts.
+  Full-screen requests have their own recent tasks. Each category keeps up
+  to 12 entries per scope, each up to 200 characters, with a combined prompt
+  limit of 1,500 characters. Live delegates receive scoped memory on approval.
+  Freefall does not inject memory directly into the streaming audio model.
+- **保存任务历史** stores up to 100 runs with task text, status, duration
+  and up to 64 recent steps with available timing measurements. Search by
+  text, date, mode or status. **载入预演** copies the original instruction
+  to preview. Check your current model and sharing scope before starting.
+  It replans from the current screen and never replays recorded clicks.
+  Live runs keep a generic title and cannot be replayed. The archive itself
+  is never included in planner context.
+
+The local Windows library uses SQLite in the configured data directory
+(`windows-library.sqlite3`). Windows DPAPI protects the record contents for
+the current user. It stores no screenshots, audio, action arguments or model
+replies. User instructions can themselves contain private data. Avoid secrets
+even though the client filters recognized credentials.
 
 ### Live voice guidance, window collaboration and delegation
 
@@ -105,10 +138,18 @@ for spoken replies. Use the tray stop command or press Esc twice to end
 the session. Each session has the configured `max_seconds` limit (120 seconds
 by default). The next session requires fresh permission.
 
+Choose **Live · 全局控制（需授权）** only when the task needs the real
+mouse or keyboard. This mode shares the entire selected display and requires
+a realtime model. After separate sharing and control consent, review each
+click, double click, drag, scroll, text insertion or shortcut. Press **Y**
+to approve one command. Moving the mouse can interrupt input. This mode
+can affect other applications, including the foreground app receiving keys.
+The private window modes never escalate to global control.
+
 Choose **Live · 单窗口操作** to let a realtime model request specific actions.
 Select one window, review the microphone and window sharing prompt, then
 authorize background control. The model can request pages of enabled control
-names, roles and bounds from that window. Each press or single-line field
+names, roles and bounds from that window. Each press, scroll or single-line field
 replacement requires its own confirmation. Check the target and the entire
 replacement text. Declining leaves the conversation open. Detected speech
 cancels a pending request. An already dispatched action cannot be undone.
@@ -117,7 +158,7 @@ Control references expire on a new lookup, interruption or operation.
 The client rechecks the target before dispatch and rejects moved controls.
 Standard Win32 buttons and edit fields use targeted messages to avoid
 activating the window. Other providers and the confirmation panel may take
-focus. Live has no global keyboard, pointer or pixel-click fallback.
+focus. Window actions have no global keyboard, pointer or pixel-click fallback.
 If more than two seconds of unsent microphone blocks accumulate, streaming
 stops so stale speech cannot continue to drive new requests.
 
@@ -128,16 +169,29 @@ The window list stays local. The realtime model learns the number of
 windows and the current index. Review the destination before approving a
 switch. A new capture buffer and control table replace the previous ones.
 Earlier content remains in the conversation and can inform later requests.
-Only one window is captured at a time. Keep selected windows in place.
+Only one window is captured at a time. If a separate dialog opens, ask Live
+to discover another window of the current app. Pick it in the local prompt
+and confirm the switch separately. Only visible windows of that process
+instance are eligible, up to four total. Switching away before closing a
+shared dialog keeps the session open. Losing the active window ends sharing.
 
-In both action modes, a realtime model can delegate a multi-step request to
-the ordinary planner selected in **模型和密钥**. Choose a real provider and
-configure its key in the project environment. Review the proposed task and
-planner before approving it. The planner receives text, the active window's
-control table and action history. The realtime model receives the outcome.
-One job runs at a time and stays in its original window. Ask for status, or
-open the panel with Ctrl+Alt+Space and use **停止委派任务，保留 Live**.
-Switch windows after completion or cancellation. Ending Live stops both.
+Both window modes support delegation. Configure a real planner in **模型和密钥**
+and supply its key through the project environment. Review the ordered plan
+before approving it. One job can visit up to eight stages in selected windows,
+including a return to an earlier window. Each switch and action requires
+separate approval. A declined switch or incomplete stage ends the workflow.
+The planner receives task text, the active window's control table, action
+history and short results from completed stages. It can press controls and
+replace editable values. Each stage starts with fresh planner state. The
+realtime model receives the outcome. Ask for status or use **停止委派任务，保留 Live**.
+Live can keep up to 16 pending task notes in the session without executing them.
+Ending Live stops both the workflow and the conversation.
+
+**视觉辅助** is off by default. Enable it only with an image-capable planner.
+It allows the app to send the current screenshot to that planner for visual
+target lookup, independent result checks and delegated planning. A visual
+point alone cannot authorize a private-window click. For a text-only planner,
+leave this off. The realtime model still sees the shared screen as approved.
 
 For applications with custom controls, Freefall reads UI Automation pattern
 availability. Invoke, Toggle, SelectionItem and ExpandCollapse support press
@@ -177,7 +231,7 @@ report whether it matched.
 The helper verifies process, window, runtime identity, name and position
 before a background action. A stale target or a timeout fails the request.
 Only active anchors are checked for movement, at most four times a second.
-While a task is capturing, keep the window itself in place. A kept mark
+A kept mark
 can continue to follow after capture ends, until cleared or invalidated.
 Apps with custom-rendered interfaces may expose few or no UIA controls.
 
@@ -187,13 +241,29 @@ initial read and refreshes stale control tables even on a static screen.
 When a new value is slow to appear, verification polls the same control
 without repeating the write.
 
-In desktop Excel, an editable cell can acknowledge UI Automation input
-without committing it. Freefall uses the selected window's
-[Office object model](https://learn.microsoft.com/windows/win32/api/oleacc/nf-oleacc-accessibleobjectfromwindow)
-to check the worksheet, cell position and address, write literal text and
-verify the stored value. Changing sheets invalidates the previous target.
-Word document surfaces can be tracked even when the provider exposes no
-editable Value pattern.
+For Feishu, Chrome, Edge and other web views the helper walks the raw
+accessibility tree, includes the nearest named parent and reports tab or
+list selection when available. Live background mode can request the visible
+text of a readable document or edit field. Each read requires separate
+approval and sends up to 1,500 characters to Live. Text replacement requires
+a writable Value pattern. A custom editor can be readable but lack this
+pattern. Freefall will not simulate a paste or press Enter as a fallback.
+
+The desktop [Office object model](https://learn.microsoft.com/windows/win32/api/oleacc/nf-oleacc-accessibleobjectfromwindow)
+is bound to the selected window. To edit a selection, first select it
+in Office, then use **后台** or **Live** window control. Verify the
+destination and text in the confirmation. Selection changes invalidate
+the pending replacement. The helper reads back the new value locally.
+
+- Word replaces the main document selection or inserts at the caret.
+- Excel writes a single editable cell or an exact rectangle of up to
+  256 cells. Supply tab-separated columns and newline-separated rows.
+  Values are literal text, including leading zeros and formula-like input.
+  Merged cells, existing formulas and protected sheets are excluded.
+- PowerPoint replaces the entire text of one selected text shape on the
+  current slide. Rich formatting may change.
+
+Web versions of Office depend on browser accessibility support.
 
 ### Verification
 
@@ -211,11 +281,11 @@ use an offline planner. The credential tests use a simulated vault.
 ```powershell
 & ./clients/windows/desktop/test-voice.ps1
 $env:FREEFALL_WINDOWS_E2E = "1"
-.venv/Scripts/python.exe -B -m pytest -p no:cacheprovider tests/test_desktop.py tests/test_desktop_guide.py tests/test_desktop_live.py tests/test_desktop_automation.py tests/test_desktop_env.py tests/test_desktop_keys.py tests/test_window_session.py
+.venv/Scripts/python.exe -B -m pytest -p no:cacheprovider tests/test_desktop.py tests/test_desktop_guide.py tests/test_desktop_live.py tests/test_desktop_automation.py tests/test_desktop_env.py tests/test_desktop_keys.py tests/test_desktop_library.py tests/test_window_session.py
 ```
 
 To exercise installed applications, build the desktop client first and
-enable the separate suite below. It uses new, unsaved Word and Excel
+enable the separate suite below. It uses new, unsaved Word, Excel and PowerPoint
 documents and local test pages in temporary Chrome and Edge profiles.
 The tests close their windows and require no model key.
 
@@ -223,6 +293,11 @@ The tests close their windows and require no model key.
 $env:FREEFALL_WINDOWS_APPS = "1"
 .venv/Scripts/python.exe -B -m pytest -p no:cacheprovider tests/test_windows_apps.py
 ```
+
+For the optional read-only Feishu check, also set `FREEFALL_FEISHU_HWND`
+to the decimal handle of the visible Feishu main window. Run the same
+command with `-k feishu`. It checks discovery and tracking without calling
+any control or requesting text.
 
 ## Rust command-line client
 
