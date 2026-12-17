@@ -137,7 +137,7 @@ def test_window_frame_is_private_even_when_covered():
 
 
 @contextmanager
-def fixture_windows(*, modal=False, focus=False):
+def fixture_windows(*, modal=False, focus=False, framed=False, black=False):
     import win32con as c
     import win32gui as gui
 
@@ -150,12 +150,25 @@ def fixture_windows(*, modal=False, focus=False):
 
     def run():
         windows = []
+        bitmap = None
         try:
             for name, style in [("target", c.SS_WHITERECT), ("cover", c.SS_BLACKRECT)]:
+                if black and name == "cover":
+                    style = c.SS_BITMAP
+                border = c.WS_CAPTION | c.WS_THICKFRAME if framed and name == "target" else 0
                 h = gui.CreateWindowEx(
-                    c.WS_EX_TOOLWINDOW, "STATIC", name, c.WS_POPUP | style, 40, 40, 280, 150, 0, 0, 0, None
+                    c.WS_EX_TOOLWINDOW, "STATIC", name, c.WS_POPUP | border | style, 40, 40, 280, 150, 0, 0, 0, None
                 )
                 windows.append(h)
+                if style == c.SS_BITMAP:
+                    # SS_BLACKRECT may use a grey theme brush. Supply actual zero pixels.
+                    import ctypes
+
+                    create = ctypes.WinDLL("gdi32").CreateBitmap
+                    create.restype = ctypes.c_void_p
+                    bitmap = create(280, 150, 1, 32, bytes(280 * 150 * 4))
+                    assert bitmap
+                    gui.SendMessage(h, c.STM_SETIMAGE, c.IMAGE_BITMAP, bitmap)
                 gui.ShowWindow(h, c.SW_SHOWNOACTIVATE)
             target, cover = windows
             edit = gui.CreateWindowEx(0, "EDIT", "", c.WS_CHILD | c.WS_VISIBLE, 10, 50, 220, 40, target, 0, 0, None)
@@ -180,6 +193,8 @@ def fixture_windows(*, modal=False, focus=False):
         finally:
             for h in reversed(windows):
                 gui.DestroyWindow(h)
+            if bitmap:
+                gui.DeleteObject(bitmap)
 
     thread = threading.Thread(target=run, daemon=True)
     thread.start()
@@ -191,6 +206,42 @@ def fixture_windows(*, modal=False, focus=False):
     finally:
         stop.set()
         thread.join(timeout=2)
+
+
+@desktop_only
+@pytest.mark.parametrize("framed", [False, True])
+def test_private_capture_matches_outer_window_even_under_cover(framed):
+    import win32gui as gui
+    from freefall.capture.window_win import WindowCapture
+    from freefall.window_session import bind
+
+    with fixture_windows(framed=framed) as (target, cover, *_):
+        bound = bind(target)
+        capture = WindowCapture(bound)
+        try:
+            image, display = capture.grab_current(640)
+            assert image.size == (display.width_pt, display.height_pt)
+            if framed:
+                assert image.size != gui.GetClientRect(target.hwnd)[2:]
+            point = gui.ClientToScreen(target.hwnd, (205, 40))
+            assert gui.WindowFromPoint(point) == cover
+            assert image.getpixel((point[0] - display.x, point[1] - display.y)) == (255, 255, 255)
+        finally:
+            capture.close()
+
+
+@desktop_only
+def test_private_capture_rejects_black_window():
+    from freefall.capture.window_win import WindowCapture
+    from freefall.window_session import bind, identity
+
+    with fixture_windows(black=True) as (_, cover, *_):
+        capture = WindowCapture(bind(identity(cover)))
+        try:
+            with pytest.raises(RuntimeError, match="空白"):
+                capture.grab_current(640)
+        finally:
+            capture.close()
 
 
 @contextmanager

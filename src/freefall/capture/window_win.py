@@ -2,9 +2,13 @@
 
 from __future__ import annotations
 
+import ctypes as ct
 import multiprocessing
+import struct
+from contextlib import ExitStack
+from functools import cache
 
-from PIL import Image, ImageGrab
+from PIL import Image
 
 from .gate import downscale, fit_size
 
@@ -12,6 +16,65 @@ from .gate import downscale, fit_size
 # planner process, with at most one outstanding frame per desktop task.
 FRAME_TIMEOUT = 2.0
 MAX_OUTPUT_EDGE = 2560
+PW_RENDERFULLCONTENT = 0x00000002
+BITMAPINFOHEADER = struct.Struct("<IiiHHIIiiII")
+
+
+@cache
+def _render_api():
+    """Bind pointer-sized GDI handles once in the capture process."""
+    from ctypes import wintypes as wt
+
+    gdi = ct.WinDLL("gdi32", use_last_error=True)
+    user = ct.WinDLL("user32", use_last_error=True)
+    gdi.CreateCompatibleDC.argtypes = [wt.HDC]
+    gdi.CreateCompatibleDC.restype = wt.HDC
+    gdi.CreateDIBSection.argtypes = [
+        wt.HDC, ct.c_void_p, wt.UINT, ct.POINTER(ct.c_void_p), wt.HANDLE, wt.DWORD
+    ]
+    gdi.CreateDIBSection.restype = wt.HBITMAP
+    gdi.SelectObject.argtypes = [wt.HDC, wt.HANDLE]
+    gdi.SelectObject.restype = wt.HANDLE
+    gdi.DeleteObject.argtypes = [wt.HANDLE]
+    gdi.DeleteDC.argtypes = [wt.HDC]
+    user.PrintWindow.argtypes = [wt.HWND, wt.HDC, wt.UINT]
+    return gdi, user
+
+
+def _render_window(target):
+    """Render only the selected HWND, including its non-client area.
+
+    UIA, annotations and input all use GetWindowRect coordinates. Pillow's
+    window grab can omit the frame and cannot request composited content.
+    """
+    gdi, user = _render_api()
+    d = target.display
+    width, height = d.width_pt, d.height_pt
+    # BITMAPINFOHEADER, negative height for top-down 32-bit BI_RGB rows.
+    header = BITMAPINFOHEADER.pack(BITMAPINFOHEADER.size, width, -height, 1, 32, 0, 0, 0, 0, 0, 0)
+    pixels = ct.c_void_p()
+    with ExitStack() as cleanup:
+        dc = gdi.CreateCompatibleDC(None)
+        if not dc:
+            raise ct.WinError(ct.get_last_error())
+        cleanup.callback(gdi.DeleteDC, dc)
+        bitmap = gdi.CreateDIBSection(dc, header, 0, ct.byref(pixels), None, 0)
+        if not bitmap:
+            raise ct.WinError(ct.get_last_error())
+        cleanup.callback(gdi.DeleteObject, bitmap)
+        previous = gdi.SelectObject(dc, bitmap)
+        if not previous:
+            raise ct.WinError(ct.get_last_error())
+        cleanup.callback(gdi.SelectObject, dc, previous)
+        length = width * height * 4
+        ct.memset(pixels, 0, length)
+        # PW_RENDERFULLCONTENT requests GPU-composited content. Never fall
+        # back to copying pixels from the potentially occluded desktop.
+        if not user.PrintWindow(target.identity.hwnd, dc, PW_RENDERFULLCONTENT):
+            raise RuntimeError("目标窗口不支持独立捕获")
+        gdi.GdiFlush()
+        data = (ct.c_ubyte * length).from_address(pixels.value)
+        return Image.frombytes("RGB", (width, height), data, "raw", "BGRX")
 
 
 def _capture(pipe, root, application):
@@ -29,7 +92,7 @@ def _capture(pipe, root, application):
             try:
                 stable = target.refreshed() == target
                 if stable:
-                    image = ImageGrab.grab(window=target.identity.hwnd)
+                    image = _render_window(target)
                     stable = target.refreshed() == target
             except Exception:
                 if not application or target.identity == root.identity:
