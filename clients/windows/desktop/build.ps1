@@ -7,6 +7,7 @@ New-Item -ItemType Directory -Force -Path $OutputDirectory | Out-Null
 $exe = Join-Path $OutputDirectory 'Freefall.exe'
 $sources = (Get-ChildItem -LiteralPath $PSScriptRoot -Filter '*.cs').FullName
 & "$framework\csc.exe" /nologo /target:winexe /platform:x64 /optimize+ /warnaserror /codepage:65001 "/out:$exe" `
+    "/win32icon:$PSScriptRoot\Freefall.ico" `
     "/lib:$framework\WPF" /r:PresentationFramework.dll,PresentationCore.dll,WindowsBase.dll,System.Xaml.dll,UIAutomationClient.dll,UIAutomationTypes.dll `
     /r:System.Web.Extensions.dll,System.Windows.Forms.dll,System.Drawing.dll "/r:$($speech.FullName)" `
     "/resource:$PSScriptRoot\Theme.xaml,Theme.xaml" "/resource:$PSScriptRoot\Setup.xaml,Setup.xaml" "/resource:$PSScriptRoot\Settings.xaml,Settings.xaml" "/resource:$PSScriptRoot\Library.xaml,Library.xaml" "/resource:$PSScriptRoot\Panel.xaml,Panel.xaml" "/resource:$PSScriptRoot\Buddy.xaml,Buddy.xaml" $sources

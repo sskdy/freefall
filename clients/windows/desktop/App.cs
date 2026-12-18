@@ -311,7 +311,9 @@ namespace Freefall
                 bindings.ReleaseUnused(new int[0], id => UnregisterHotKey(handle, id));
                 follow.Stop();
                 ForgetOrigin();
+                var trayIcon = tray.Icon;
                 tray.Dispose();
+                if (trayIcon != null) trayIcon.Dispose();
                 expiry.Stop();
                 release.Stop();
                 speech.Dispose();
@@ -327,7 +329,7 @@ namespace Freefall
             panel.Loaded -= Initialize;
             if (!smoke)
             {
-                tray.Icon = System.Drawing.SystemIcons.Application;
+                tray.Icon = System.Drawing.Icon.ExtractAssociatedIcon(Forms.Application.ExecutablePath);
                 tray.Text = "Freefall";
                 tray.Visible = true;
                 tray.MouseClick += (s, e) => { if (e.Button == Forms.MouseButtons.Left) ShowPanel(); };
