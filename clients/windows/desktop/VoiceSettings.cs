@@ -38,12 +38,14 @@ namespace Freefall
                 "请在设置 → 本地模型中启用" : "已选择 " + name + " · CPU";
         }
 
-        void ConfigureInput()
+        void ConfigureInput(bool localSession = false)
         {
             speech.Microphone = Choice("Microphone");
             speech.Recognizer = (string)Choice("Recognizer");
+            bool bailian = (string)Choice("SpeechEngine") == "bailian";
             speech.InputEngine = options.LocalVoice || Box("SpeechEngine").SelectedIndex == 2 ? "local" :
-                Box("SpeechEngine").SelectedIndex == 1 ? "whisper" : "windows";
+                Box("SpeechEngine").SelectedIndex == 1 ? "whisper" :
+                bailian && !localSession ? "bailian" : "windows";
             speech.Model = speech.InputEngine == "local" ? localModel : Field("WhisperModel");
             speech.Language = Field("WhisperLanguage");
             speech.Url = Field("WhisperUrl");
@@ -65,7 +67,9 @@ namespace Freefall
                 Visible("Recognizer", index == 0);
                 Visible("LocalStatus", index == 2);
                 Visible("WhisperOptions", index != 0);
-                Get<TextBlock>("SpeechHelp").Text = index == 2 ? "语言代码（auto、zh、en 等）" :
+                Get<TextBlock>("SpeechHelp").Text = (string)Choice("SpeechEngine") == "bailian" ?
+                    "普通听写会将麦克风音频发送至阿里云百炼，按时长计费。语言可填 auto 或 zh。仅本地语音开启时使用离线模型。" :
+                    index == 2 ? "语言代码（auto、zh、en 等）" :
                     "本机服务地址、模型和语言代码（auto、zh、en 等）";
                 Visible("WhisperUrl", index == 1);
                 Visible("WhisperModel", index == 1);

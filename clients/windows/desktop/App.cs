@@ -671,11 +671,12 @@ namespace Freefall
             if (worker != null || closing || !ready || listing || saving || Realtime) return;
             Silence();
             if (speech.Active) { speech.Stop(); return; }
-            Status(hold ? "按住说话 · 松开后核对文字" : "正在本地听写 · 最长 45 秒，再按一次结束");
+            ConfigureInput();
+            Status((speech.InputEngine == "bailian" ? "百炼云端听写" : "本地听写") +
+                (hold ? " · 松开后核对文字" : " · 最长 45 秒，再按一次结束"));
             if (hold) release.Start();
             var voice = new VoiceRequest(hold && !Demo && Get<CheckBox>("AutoSend").IsChecked == true, input.Text);
             ResetLevel();
-            ConfigureInput();
             var listening = speech.Listen(voice, text => {
                 input.AppendText(text);
                 input.CaretIndex = input.Text.Length;
@@ -841,7 +842,7 @@ namespace Freefall
             var session = worker;
             int sequence = session.Sequence;
             Func<bool> active = () => worker == session && session.Sequence == sequence && session.Submitted && !stopping;
-            ConfigureInput();
+            ConfigureInput(localSession: true);
             await speech.Listen(new VoiceRequest(false, ""), words => {
                 if (!active() || String.IsNullOrWhiteSpace(words)) return;
                 if (speaker != null && speaker.State == SynthesizerState.Speaking) return;

@@ -7,7 +7,7 @@ using System.Threading.Tasks;
 
 namespace Freefall
 {
-    // Local dictation only. Recognition never submits a task.
+    // The selected recognizer supplies text. Submission stays with the panel.
     sealed class Dictation : IDisposable
     {
         SpeechRecognitionEngine engine;

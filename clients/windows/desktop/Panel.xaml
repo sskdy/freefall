@@ -190,11 +190,12 @@
                   <ComboBoxItem Content="Windows 本地听写"/>
                   <ComboBoxItem Content="本机 Whisper 服务"/>
                   <ComboBoxItem Content="离线模型 · 内置 ONNX"/>
+                  <ComboBoxItem Content="百炼实时听写 · Qwen ASR（云端）" Tag="bailian"/>
                 </ComboBox>
                 <TextBlock Name="LocalStatus" Text="请在设置 → 本地模型中启用" Visibility="Collapsed" Margin="0,8"/>
                 <ComboBox Name="Recognizer" Padding="6" Margin="0,5,0,0" AutomationProperties.Name="Windows 识别语言"/>
                 <StackPanel Name="WhisperOptions" Visibility="Collapsed">
-                  <TextBlock Name="SpeechHelp" Text="本机服务地址、模型和语言代码（auto、zh、en 等）" FontSize="12" Margin="0,6,0,3"/>
+                  <TextBlock Name="SpeechHelp" TextWrapping="Wrap" Text="本机服务地址、模型和语言代码（auto、zh、en 等）" FontSize="12" Margin="0,6,0,3"/>
                   <TextBox Name="WhisperUrl" Padding="5" Text="http://127.0.0.1:8178/v1" MaxLength="256" AutomationProperties.Name="本机服务地址"/>
                   <DockPanel Margin="0,5,0,0">
                     <TextBox Name="WhisperLanguage" DockPanel.Dock="Right" Width="90" Text="auto" MaxLength="16" Padding="5" AutomationProperties.Name="语言代码"/>
