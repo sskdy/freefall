@@ -21,7 +21,6 @@ namespace Freefall
         public string Replay;
         public Map Settings;
 
-        [DllImport("user32.dll")] static extern bool SetWindowDisplayAffinity(IntPtr hwnd, uint affinity);
         T Get<T>(string name) where T : class { return (T)dialog.FindName(name); }
         Button Button(string name) { return Get<Button>(name); }
         void Notice(string text) { Get<TextBlock>("Notice").Text = text; }
@@ -73,7 +72,7 @@ namespace Freefall
             Button("ClearHistory").Click += async delegate { await Remove(null, "history"); };
             Button("ClearMemory").Click += async delegate { await Remove(null, "memory"); };
             dialog.Loaded += async delegate {
-                SetWindowDisplayAffinity(new WindowInteropHelper(dialog).Handle, Buddy.ExcludeFromCapture);
+                CaptureProtection.Register(dialog);
                 await Update("list");
             };
         }

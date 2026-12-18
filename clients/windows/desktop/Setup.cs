@@ -76,7 +76,7 @@ namespace Freefall
                 var wizard = setupDialog = Load("Setup.xaml");
                 wizard.Owner = panel;
                 wizard.MaxHeight = SystemParameters.WorkArea.Height;
-                SetWindowDisplayAffinity(new WindowInteropHelper(wizard).EnsureHandle(), Buddy.ExcludeFromCapture);
+                CaptureProtection.Register(wizard);
                 var steps = (TabControl)wizard.FindName("Steps");
                 var report = (TextBlock)wizard.FindName("Report");
                 var message = (TextBlock)wizard.FindName("Message");

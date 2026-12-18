@@ -112,7 +112,7 @@ namespace Freefall
                 content.Children.Add(new TextBox { IsReadOnly = true, TextWrapping = TextWrapping.Wrap, Text = value,
                     VerticalScrollBarVisibility = ScrollBarVisibility.Auto });
                 preview.Content = content;
-                SetWindowDisplayAffinity(new System.Windows.Interop.WindowInteropHelper(preview).EnsureHandle(), Buddy.ExcludeFromCapture);
+                CaptureProtection.Register(preview);
                 if (preview.ShowDialog() != true) return;
                 if (origin != current || TitleOf(originalWindow) != originalTitle) throw new InvalidOperationException();
                 var write = await current.Request(new Map { { "op", "insert" }, { "text", value } });

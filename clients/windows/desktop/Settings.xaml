@@ -107,8 +107,8 @@
           <Slider Name="Speed" Minimum="0.5" Maximum="2" TickFrequency="0.25" IsSnapToTickEnabled="True" TickPlacement="BottomRight" Margin="0,8"/>
           <TextBlock Text="{Binding ElementName=Speed,Path=Value,StringFormat=速度 {0}×}"/>
           <CheckBox Name="Draw" Content="允许屏幕标注和控件跟随"/>
-          <CheckBox Name="Exclude" Content="从截图中排除助手（推荐）"/>
-          <CheckBox Name="ExcludeInk" Content="从截图中排除屏幕标注（推荐）"/>
+          <CheckBox Name="Exclude" IsEnabled="{Binding IsChecked, ElementName=ProtectCapture}" Content="从截图中排除助手（推荐）"/>
+          <CheckBox Name="ExcludeInk" IsEnabled="{Binding IsChecked, ElementName=ProtectCapture}" Content="从截图中排除屏幕标注（推荐）"/>
           <CheckBox Name="Remember" Content="用面板快捷键唤起时记住原输入框和选区"/>
           <TextBlock Text="仅在本机暂存 5 分钟。可将选区放入任务草稿，或确认后将文字写回原位置。密码框和无法核实选区的控件会跳过。" Foreground="{DynamicResource Muted}"/>
         </StackPanel></ScrollViewer>
@@ -126,7 +126,9 @@
       </TabItem>
       <TabItem Header="隐私">
         <ScrollViewer VerticalScrollBarVisibility="Auto"><StackPanel>
-          <TextBlock Text="桌面权限与数据接收方"/>
+          <CheckBox Name="ProtectCapture" Content="防截屏保护（推荐）"/>
+          <TextBlock Foreground="{DynamicResource Muted}" Text="开启后，Freefall 窗口会从支持此功能的截图和录屏中隐藏。关闭后，窗口、助手和标注可能出现在截图、录屏和共享画面中。保存后生效。"/>
+          <TextBlock Margin="0,14,0,0" Text="桌面权限与数据接收方"/>
           <CheckBox Name="AllowDrive" Content="允许请求真实桌面操作与写回"/>
           <CheckBox Name="Strict" Content="逐步确认，禁止自动授权和智能放行"/>
           <CheckBox Name="LocalVoice" Content="仅本地语音，禁用云端 Live 音频和云端朗读"/>

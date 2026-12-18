@@ -24,6 +24,7 @@ namespace Freefall
 
         void ApplyAppearance()
         {
+            CaptureProtection.Configure(options.ProtectCapture);
             buddy.Configure(options);
             ink.Configure(options);
             if (!options.Remember) ForgetOrigin();
@@ -62,13 +63,14 @@ namespace Freefall
                 settings.Owner = setupDialog ?? panel;
                 ButtonFor("Setup").IsEnabled = !setupOpen;
                 settings.MaxHeight = SystemParameters.WorkArea.Height;
-                SetWindowDisplayAffinity(new WindowInteropHelper(settings).EnsureHandle(), Buddy.ExcludeFromCapture);
+                CaptureProtection.Register(settings);
                 Pref<CheckBox>("Startup").IsChecked = DesktopOptions.Startup;
                 Pref<CheckBox>("Tray").IsChecked = options.Tray;
                 Pref<CheckBox>("Single").IsChecked = options.Single;
                 Pref<CheckBox>("Buddy").IsChecked = options.Buddy;
                 Pref<CheckBox>("Follow").IsChecked = options.Follow;
                 Pref<CheckBox>("Draw").IsChecked = options.Draw;
+                Pref<CheckBox>("ProtectCapture").IsChecked = options.ProtectCapture;
                 Pref<CheckBox>("Exclude").IsChecked = options.Exclude;
                 Pref<CheckBox>("ExcludeInk").IsChecked = options.ExcludeInk ?? options.Exclude;
                 Pref<CheckBox>("Remember").IsChecked = options.Remember;
@@ -139,7 +141,7 @@ namespace Freefall
                             Keys = keys, Tray = Checked("Tray"), Single = Checked("Single"),
                             Theme = Pref<ComboBox>("Theme").SelectedIndex, Tolerance = (int)Pref<Slider>("Tolerance").Value,
                             Buddy = Checked("Buddy"), Follow = Checked("Follow"), Draw = Checked("Draw"),
-                            Remember = Checked("Remember"), Exclude = Checked("Exclude"), ExcludeInk = Checked("ExcludeInk"), Speed = Pref<Slider>("Speed").Value
+                            ProtectCapture = Checked("ProtectCapture"), Remember = Checked("Remember"), Exclude = Checked("Exclude"), ExcludeInk = Checked("ExcludeInk"), Speed = Pref<Slider>("Speed").Value
                         }, Checked("Startup"));
                         ApplyAppearance();
                         if (spec != models.Text) models.Text = spec;
@@ -182,10 +184,30 @@ namespace Freefall
                         address.Text = "https://example.net/v1";
                         if (password.Password.Length != 0 || Draft().Saved || Draft().Endpoint != address.Text)
                             throw new InvalidOperationException("Profile credential scope failed");
-                        ShowSharing("测试");
-                        var indicator = sharing;
-                        sharing = null;
-                        indicator.Close();
+                        if (Checked("ProtectCapture") != options.ProtectCapture)
+                            throw new InvalidOperationException("Missing capture preference");
+                        var protect = Pref<CheckBox>("ProtectCapture");
+                        try {
+                            foreach (bool enabled in new[] { false, true }) {
+                                protect.IsChecked = enabled;
+                                if (Pref<CheckBox>("Exclude").IsEnabled != enabled ||
+                                    Pref<CheckBox>("ExcludeInk").IsEnabled != enabled)
+                                    throw new InvalidOperationException("Capture controls out of sync");
+                                CaptureProtection.Configure(enabled);
+                                ShowSharing("测试");
+                                uint actual;
+                                foreach (var window in new[] { settings, sharing })
+                                    if (!GetWindowDisplayAffinity(new WindowInteropHelper(window).Handle, out actual) ||
+                                        actual != (enabled ? 0x11u : 0u))
+                                        throw new InvalidOperationException("Capture state mismatch");
+                                var indicator = sharing;
+                                sharing = null;
+                                indicator.Close();
+                            }
+                        } finally {
+                            protect.IsChecked = options.ProtectCapture;
+                            CaptureProtection.Configure(options.ProtectCapture);
+                        }
                         Box("SpeechEngine").SelectedIndex = 2;
                         ConfigureInput();
                         if (speech.InputEngine != "local") throw new InvalidOperationException("Local engine was not selected");

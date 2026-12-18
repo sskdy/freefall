@@ -7,8 +7,30 @@ namespace Freefall
 {
     sealed partial class App
     {
+        [System.Runtime.InteropServices.DllImport("user32.dll")]
+        static extern bool GetWindowDisplayAffinity(IntPtr hwnd, out uint affinity);
+
         void CheckPresentation()
         {
+            var json = new JavaScriptSerializer();
+            var legacy = json.Deserialize<DesktopOptions>("{}");
+            if (!legacy.ProtectCapture) throw new InvalidOperationException("Missing capture protection default");
+            legacy.ProtectCapture = false;
+            if (json.Deserialize<DesktopOptions>(json.Serialize(legacy)).ProtectCapture)
+                throw new InvalidOperationException("Capture preference did not round-trip");
+            var previous = options.ProtectCapture;
+            try {
+                foreach (bool protect in new[] { false, true }) {
+                    options.ProtectCapture = protect;
+                    ApplyAppearance();
+                    uint affinity;
+                    if (!GetWindowDisplayAffinity(handle, out affinity) || affinity != (protect ? 0x11u : 0u))
+                        throw new InvalidOperationException("Capture preference did not reach the panel");
+                }
+            } finally {
+                options.ProtectCapture = previous;
+                ApplyAppearance();
+            }
             var original = options.Theme;
             try {
                 foreach (int theme in new[] { 0, 1, 2 }) {

@@ -79,7 +79,7 @@ namespace Freefall
                 Width = 720, Height = 480, WindowStartupLocation = WindowStartupLocation.CenterOwner, Content = body });
             dialog.SetResourceReference(Window.BackgroundProperty, "Page");
             dialog.SetResourceReference(Window.ForegroundProperty, "Text");
-            SetWindowDisplayAffinity(new WindowInteropHelper(dialog).EnsureHandle(), Buddy.ExcludeFromCapture);
+            CaptureProtection.Register(dialog);
             using (var child = new Worker()) {
                 dialog.Closed += delegate { child.AbortProbe(); };
                 dialog.Loaded += async delegate {

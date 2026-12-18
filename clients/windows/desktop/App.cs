@@ -21,7 +21,6 @@ namespace Freefall
         [DllImport("user32.dll")] static extern bool UnregisterHotKey(IntPtr hwnd, int id);
         [DllImport("user32.dll")] static extern IntPtr GetForegroundWindow();
         [DllImport("user32.dll")] static extern bool SetForegroundWindow(IntPtr hwnd);
-        [DllImport("user32.dll")] static extern bool SetWindowDisplayAffinity(IntPtr hwnd, uint affinity);
         [DllImport("user32.dll")] static extern short GetAsyncKeyState(int key);
         const int HotKey = 0x312;
 
@@ -244,7 +243,7 @@ namespace Freefall
             secret.PasswordChanged += delegate { Btn("Save").IsEnabled = secret.SecurePassword.Length > 0; };
             Btn("Save").IsEnabled = false;
             handle = new WindowInteropHelper(panel).EnsureHandle();
-            SetWindowDisplayAffinity(handle, Buddy.ExcludeFromCapture);
+            CaptureProtection.Register(panel);
             panel.MaxHeight = SystemParameters.WorkArea.Height;
             Get<DockPanel>("Header").MouseLeftButtonDown += (s, e) => panel.DragMove();
             Btn("Quit").Click += delegate { panel.Close(); };
@@ -733,7 +732,7 @@ namespace Freefall
                 shared = SelectedWindows();
                 activeWindow = 0;
                 recovery = new Recovery();
-                var request = new { endpoint, draw = options.Draw, draw_visible = !(options.ExcludeInk ?? options.Exclude),
+                var request = new { endpoint, draw = options.Draw, draw_visible = !options.HideInkFromCapture(),
                                     policy = Privacy(), canvas = CanvasScope, mask = MaskScreen,
                                     screen_index = ScreenIndex, transfer = Transfer(), brain_url = Remote ? options.BrainUrl : "", dialogue = recovery.Dialogue, text = Demo ? "Demo" : input.Text.Trim(), provider = models.Text.Trim(),
                                     application_scope = AppScope, local_only = LocalOnly, motion_tolerance = options.Tolerance,

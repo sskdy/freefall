@@ -12,11 +12,9 @@ namespace Freefall
     sealed class Buddy
     {
         const int GwlExStyle = -20, Transparent = 0x20, NoActivate = 0x08000000;
-        public const uint ExcludeFromCapture = 0x11;
         const uint NoSize = 1, NoZOrder = 4, NoFocus = 16;
         [DllImport("user32.dll")] static extern int GetWindowLong(IntPtr hwnd, int index);
         [DllImport("user32.dll")] static extern int SetWindowLong(IntPtr hwnd, int index, int value);
-        [DllImport("user32.dll")] static extern bool SetWindowDisplayAffinity(IntPtr hwnd, uint affinity);
         [DllImport("user32.dll")] static extern bool SetWindowPos(IntPtr hwnd, IntPtr after, int x, int y, int w, int h, uint flags);
 
         readonly Window window = App.Load("Buddy.xaml");
@@ -26,16 +24,12 @@ namespace Freefall
         bool excluded;
         public bool Enabled = true;
         public double Speed = 1;
-        public static bool Privacy(Window window, bool exclude)
-        {
-            return SetWindowDisplayAffinity(new WindowInteropHelper(window).Handle, exclude ? ExcludeFromCapture : 0);
-        }
         public void Configure(DesktopOptions prefs)
         {
             Hide();
             Enabled = prefs.Buddy;
             Speed = prefs.Speed;
-            excluded = Privacy(window, prefs.Exclude);
+            excluded = CaptureProtection.Apply(window, prefs.ProtectCapture && prefs.Exclude);
         }
         Point position, start, goal;
         double duration;
@@ -46,7 +40,7 @@ namespace Freefall
             IntPtr handle = new WindowInteropHelper(window).EnsureHandle();
             int flags = GetWindowLong(handle, GwlExStyle);
             SetWindowLong(handle, GwlExStyle, flags | Transparent | NoActivate);
-            return SetWindowDisplayAffinity(handle, ExcludeFromCapture);
+            return CaptureProtection.Apply(window, true);
         }
 
         public static void Place(Window window, double[] bounds)

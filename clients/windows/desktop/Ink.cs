@@ -24,7 +24,7 @@ namespace Freefall
         {
             Clear();
             enabled = prefs.Draw;
-            excluded = Buddy.Privacy(surface, prefs.ExcludeInk ?? prefs.Exclude);
+            excluded = CaptureProtection.Apply(surface, prefs.HideInkFromCapture());
         }
         readonly List<Mark> marks = new List<Mark>();
         public bool Visible { get { return surface.IsVisible; } }

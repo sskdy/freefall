@@ -158,7 +158,7 @@ namespace Freefall
                 Topmost = true, ResizeMode = ResizeMode.NoResize, SizeToContent = SizeToContent.WidthAndHeight,
                 Left = SystemParameters.WorkArea.Left + 12, Top = SystemParameters.WorkArea.Top + 12, Content = card };
             sharing.Closed += delegate { liveWave = null; };
-            SetWindowDisplayAffinity(new WindowInteropHelper(sharing).EnsureHandle(), Buddy.ExcludeFromCapture);
+            CaptureProtection.Register(sharing);
             sharing.Closing += delegate { if (sharing != null) Stop(); };
             sharing.Show();
         }
