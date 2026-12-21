@@ -32,7 +32,9 @@ namespace Freefall
     public sealed class DesktopOptions
     {
         public string BrainUrl = "", ExcludedApps = "";
-        public bool AllowDrive = true, LocalVoice, RequireWindow, Strict;
+        public bool AllowDrive = true, LocalVoice, RequireWindow;
+        public string ExecutionMode = "cautious";
+        public bool Strict { get { return ExecutionMode == "cautious"; } }
         public PlannerProfile[] Profiles = new PlannerProfile[0];
         public bool ProtectCapture = true;
         public bool? ExcludeInk;
@@ -46,6 +48,8 @@ namespace Freefall
 
         public void Validate()
         {
+            if (ExecutionMode != "cautious" && ExecutionMode != "smart" && ExecutionMode != "autonomous")
+                throw new ArgumentException("无效的任务执行模式");
             if (Keys == null || Keys.Length != 3 || Keys.Any(k => k == null || !Shortcut.Valid(k.Key, k.Mods)) ||
                 Keys.Select(k => k.Code()).Distinct().Count() != Keys.Length)
                 throw new ArgumentException("快捷键重复或无效，请重新录入。");

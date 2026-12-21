@@ -178,8 +178,14 @@ memory. The optional local task archive can still record the request text.
 
 ### Authorization and verification
 
-For **后台 · 单窗口**, **Live · 单窗口操作** or **Live · 跨窗口协作**, choose one of three policies. Confirm the window and
-task first. Ending a task or Live session resets the picker to **谨慎**.
+Choose **设置 → 隐私 → 任务执行模式**. The preference persists across restarts.
+Each new task still needs an initial grant. For desktop control and single-window background tasks,
+**谨慎** asks before each input, **智能** allows verified navigation and search, and **自主**
+also allows reversible draft edits and new documents. Sensitive or uncertain actions,
+external launches and clipboard replacement still prompt. Press Esc twice to stop.
+
+For **Live · 单窗口操作** or **Live · 跨窗口协作**, the saved choice selects the
+default navigation policy below. You can change it for the current session.
 
 | Policy | Operations allowed after initial approval |
 | --- | --- |
@@ -196,7 +202,7 @@ adds a second visual risk check for eligible controls. It sends the active
 window and action context to the planner and can incur additional charges.
 Failed checks return to manual approval.
 
-**模型核验** allows extra calls with screenshots and task context in
+**智能** and **自主** use extra calls with screenshots and task context in
 non-Live control and background tasks. Enter an image-capable
 `vendor:model` or set `FREEFALL_DECISION_PROVIDER` in the project `.env`.
 A blank field uses the planner. A different verifier uses its own provider

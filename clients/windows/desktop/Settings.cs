@@ -136,7 +136,8 @@ namespace Freefall
                         var draft = Draft();
                         Bind(new DesktopOptions {
                             BrainUrl = Address(Pref<TextBox>("BrainUrl").Text, "wss", "ws"), Profiles = profiles.ToArray(),
-                            AllowDrive = Checked("AllowDrive"), Strict = Checked("Strict"), RequireWindow = Checked("RequireWindow"),
+                            AllowDrive = Checked("AllowDrive"), ExecutionMode = (string)Pref<ComboBox>("ExecutionMode").SelectedValue,
+                            RequireWindow = Checked("RequireWindow"),
                             LocalVoice = Checked("LocalVoice"), ExcludedApps = Pref<TextBox>("ExcludedApps").Text.Trim(),
                             Keys = keys, Tray = Checked("Tray"), Single = Checked("Single"),
                             Theme = Pref<ComboBox>("Theme").SelectedIndex, Tolerance = (int)Pref<Slider>("Tolerance").Value,
@@ -157,10 +158,7 @@ namespace Freefall
                         Get<CheckBox>("AppScope").IsChecked = false;
                         Get<CheckBox>("CanvasScope").IsChecked = false;
                         Get<CheckBox>("MaskScreen").IsChecked = false;
-                        if (options.Strict || Remote) {
-                            Get<CheckBox>("Smart").IsChecked = false;
-                            Get<ComboBox>("Authorization").SelectedIndex = 0;
-                        }
+                        ResetAuthorization();
                         if (options.RequireWindow || options.ExcludedApps != "") shareOne.IsChecked = true;
                         Refresh();
                         Get<TextBox>("DecisionProvider").Text = Pref<TextBox>("Decision").Text.Trim();
@@ -175,6 +173,14 @@ namespace Freefall
                 voice.IsExpanded = true;
                 if (smoke) {
                     settings.Loaded += async delegate {
+                        var execution = Pref<ComboBox>("ExecutionMode");
+                        if ((string)execution.SelectedValue != options.ExecutionMode || execution.Items.Count != 3)
+                            throw new InvalidOperationException("Unexpected execution preference");
+                        foreach (ComboBoxItem item in execution.Items) {
+                            execution.SelectedItem = item;
+                            new DesktopOptions { ExecutionMode = (string)execution.SelectedValue }.Validate();
+                        }
+                        execution.SelectedValue = options.ExecutionMode;
                         var address = Pref<TextBox>("Endpoint");
                         var password = Pref<PasswordBox>("ProfileKey");
                         planner.Text = "openai-compatible:smoke";

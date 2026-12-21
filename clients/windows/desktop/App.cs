@@ -84,6 +84,16 @@ namespace Freefall
         bool Overview { get { return SelectedMode == Mode.Workspace && Get<CheckBox>("Overview").IsChecked == true; } }
         bool NativeVoice { get { return Cloud && Get<CheckBox>("NativeVoice").IsChecked == true; } }
         bool Background { get { return writing || SelectedMode == Mode.Background || (Realtime && !Guide && !Drive); } }
+        bool TaskExecution { get { return (Drive || Background) && !Realtime && !writing && !Remote &&
+            !LocalOnly && !Demo && !AppScope; } }
+
+        void ResetAuthorization()
+        {
+            var combo = Get<ComboBox>("Authorization");
+            combo.SelectedValuePath = "Tag";
+            combo.SelectedValue = Remote || options.Strict || AppScope ? "cautious" :
+                options.ExecutionMode == "autonomous" ? "task" : "smart";
+        }
         bool Private { get { return shareOne.IsChecked == true; } }
         bool AppScope { get { return Background && SelectedMode != Mode.Workspace && Get<CheckBox>("AppScope").IsChecked == true; } }
         bool LocalOnly { get { return !Realtime && !Guide && Get<CheckBox>("LocalOnly").IsChecked == true; } }
@@ -162,8 +172,6 @@ namespace Freefall
                 }
                 await Start(true);
             };
-            Get<CheckBox>("Smart").Checked += delegate { Refresh(); };
-            Get<CheckBox>("Smart").Unchecked += delegate { Refresh(); };
             Btn("NewChat").Click += delegate {
                 SetReply("");
                 carry.Dialogue.Clear();
@@ -210,7 +218,7 @@ namespace Freefall
                 if (worker != null) worker.Send(new { stop_job = true });
             };
             Get<CheckBox>("AppScope").Checked += delegate {
-                Get<ComboBox>("Authorization").SelectedIndex = 0;
+                ResetAuthorization();
                 ForgetTurns();
                 Refresh();
             };
@@ -265,7 +273,7 @@ namespace Freefall
                 partners.UnselectAll();
                 Get<CheckBox>("Overview").IsChecked = false;
                 Get<CheckBox>("NativeVoice").IsChecked = false;
-                Get<ComboBox>("Authorization").SelectedIndex = 0;
+                ResetAuthorization();
                 if (Background) shareOne.IsChecked = true;
                 if (Drive) shareOne.IsChecked = false;
                 Get<CheckBox>("Vision").IsChecked = false;
@@ -580,17 +588,18 @@ namespace Freefall
             Get<Expander>("VoiceSettings").IsEnabled = editable && worker == null;
             Visible("ExecutionOptions", !Realtime && !Guide);
             Visible("QuickCommands", LocalOnly);
-            Visible("Smart", (Drive || Background) && !LocalOnly && !Demo);
+            Visible("ExecutionSummary", TaskExecution);
+            Get<TextBlock>("ExecutionSummary").Text = options.Strict ? "谨慎模式 · 逐步确认" :
+                options.ExecutionMode == "smart" ? "智能模式 · 自动导航，写入前确认" :
+                "自主模式 · 连续执行低风险操作，敏感步骤仍需确认";
             Visible("AppScope", Background && SelectedMode != Mode.Workspace);
             Get<CheckBox>("AppScope").IsEnabled = editable && !options.RequireWindow && options.ExcludedApps == "";
-            Visible("Authorization", Background && !AppScope);
+            Visible("Authorization", Realtime && Background && !AppScope);
             Get<ComboBox>("Authorization").IsEnabled = editable && !options.Strict && !Remote;
-            Get<CheckBox>("Smart").IsEnabled = editable && !options.Strict && !Remote;
             Get<CheckBox>("LocalOnly").IsEnabled = editable && !Remote;
             Visible("NativeVoice", Cloud);
             Get<CheckBox>("Speak").IsEnabled = !NativeVoice;
-            Visible("DecisionModel", (Drive || Background) && !Realtime && !LocalOnly && !Demo &&
-                Get<CheckBox>("Smart").IsChecked == true);
+            Visible("DecisionModel", TaskExecution && !options.Strict);
             Btn("PolishReply").IsEnabled = editable && !Demo && !LocalOnly;
             Btn("WriteReply").IsEnabled = options.AllowDrive && editable && !listing && !Drive && !Realtime && !AppScope && worker == null;
             Get<StackPanel>("ExecutionOptions").IsEnabled = editable;
@@ -736,9 +745,9 @@ namespace Freefall
                                     policy = Privacy(), canvas = CanvasScope, mask = MaskScreen,
                                     screen_index = ScreenIndex, transfer = Transfer(), brain_url = Remote ? options.BrainUrl : "", dialogue = recovery.Dialogue, text = Demo ? "Demo" : input.Text.Trim(), provider = models.Text.Trim(),
                                     application_scope = AppScope, local_only = LocalOnly, motion_tolerance = options.Tolerance,
-                                    smart = !Remote && !Realtime && !LocalOnly && (Drive || Background) && Get<CheckBox>("Smart").IsChecked == true,
+                                    execution_mode = TaskExecution ? options.ExecutionMode : null,
                                     overview = Overview, native_voice = NativeVoice,
-                                    authorization = Background && !AppScope && !Remote ?
+                                    authorization = Realtime && Background && !AppScope && !Remote ?
                                         (string)((ComboBoxItem)Get<ComboBox>("Authorization").SelectedItem).Tag : null,
                                     decision_provider = Get<TextBox>("DecisionProvider").Text.Trim(),
                                     memory = Memory && !LocalOnly, history = !LocalOnly && Memory && history != null ? history.Request(mode.SelectedIndex) : null,
@@ -815,7 +824,7 @@ namespace Freefall
                 Visible("Consent", false);
                 Visible("Stop", false);
                 Visible("Editor", true);
-                Get<ComboBox>("Authorization").SelectedIndex = 0;
+                ResetAuthorization();
                 Get<CheckBox>("AppScope").IsChecked = false;
                 bool wrote = writing;
                 writing = false;

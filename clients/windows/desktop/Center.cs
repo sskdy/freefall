@@ -93,7 +93,7 @@ namespace Freefall
             Pref<TextBlock>("BrainState").Text = Remote ? "独立服务 · 按任务连接" : "自动启动本机进程";
             Pref<TextBox>("BrainLog").Text = String.Join(Environment.NewLine, connectionLog);
             Pref<CheckBox>("AllowDrive").IsChecked = options.AllowDrive;
-            Pref<CheckBox>("Strict").IsChecked = options.Strict;
+            Pref<ComboBox>("ExecutionMode").SelectedValue = options.ExecutionMode;
             Pref<CheckBox>("LocalVoice").IsChecked = options.LocalVoice;
             Pref<CheckBox>("RequireWindow").IsChecked = options.RequireWindow;
             Pref<TextBox>("ExcludedApps").Text = options.ExcludedApps;

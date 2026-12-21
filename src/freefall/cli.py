@@ -860,6 +860,8 @@ async def _run_async(args, cfg: Config, *, desktop=None) -> int:
         gate_type = DesktopGate
         gate_options["navigation"] = args.navigation
         gate_options["authorization"] = getattr(args, "authorization", None)
+        if getattr(args, "execution_mode", None):
+            gate_options.update(execution_mode=args.execution_mode, task=args.text)
         executor.system_actions = desktop.system_actions
         executor.current_frame = ring.newest
 
@@ -921,6 +923,11 @@ async def _run_async(args, cfg: Config, *, desktop=None) -> int:
     else:
         brain = DesktopBrain(**brain_options) if desktop is not None else Brain(**brain_options)
     if desktop is not None and not local_request and not guide and not streaming:
+        if getattr(args, "execution_mode", None) and args.smart:
+            brain.hints.append(
+                "Continue the original task across observations. Emit one input action per observation, "
+                "then check the new screen before proceeding. Do not repeat a completed operation."
+            )
         brain.hints.append("copy X Y W H copies a rectangle of this screenshot to the Windows clipboard after confirmation.")
         if window is None:
             brain.hints.append(

@@ -14,6 +14,14 @@ namespace Freefall
         {
             var json = new JavaScriptSerializer();
             var legacy = json.Deserialize<DesktopOptions>("{}");
+            if (!legacy.Strict || !json.Deserialize<DesktopOptions>("{\"Strict\":true}").Strict)
+                throw new InvalidOperationException("Legacy options lost cautious mode");
+            foreach (string modeName in new[] { "cautious", "smart", "autonomous" }) {
+                var saved = new DesktopOptions { ExecutionMode = modeName };
+                var restored = json.Deserialize<DesktopOptions>(json.Serialize(saved));
+                restored.Validate();
+                if (restored.ExecutionMode != modeName) throw new InvalidOperationException("Execution mode changed");
+            }
             if (!legacy.ProtectCapture) throw new InvalidOperationException("Missing capture protection default");
             legacy.ProtectCapture = false;
             if (json.Deserialize<DesktopOptions>(json.Serialize(legacy)).ProtectCapture)

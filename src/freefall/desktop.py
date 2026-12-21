@@ -72,12 +72,27 @@ def project_env(path: Path):
         raise ValueError(".env 中的 FREEFALL_PROVIDER 应为 vendor:model")
     allowed = {key for names in DEFAULT_KEY_ENVS.values() for key in names}
     allowed.update({"FREEFALL_PROVIDER", "FREEFALL_LIVE_PROVIDER", "FREEFALL_DECISION_PROVIDER"})
+    mode = values.get("FREEFALL_NEW_API") or "0"
+    if mode not in ("0", "1"):
+        raise ValueError("FREEFALL_NEW_API 应为 0 或 1")
+    if mode == "1":
+        from .desktop_center import address
+
+        gateway = address(values.get("FREEFALL_OPENAI_COMPATIBLE_BASE_URL"), "https", "http")
+        key = (values.get("OPENAI_COMPATIBLE_API_KEY") or "").strip()
+        if not gateway.endswith("/v1") or not key:
+            raise ValueError("New API 需要以 /v1 结尾的地址和 OPENAI_COMPATIBLE_API_KEY")
+        # Bind both transports to one validated endpoint, even after migrating
+        # from a project with a separate DashScope host and credential.
+        values["FREEFALL_DASHSCOPE_BASE_URL"] = gateway
+        values["DASHSCOPE_API_KEY"] = values["OPENAI_COMPATIBLE_API_KEY"] = key
     for name in DEFAULT_BASE_URLS.keys() | DEFAULT_KEY_ENVS.keys():
         key = f"FREEFALL_{name.upper().replace('-', '_')}_BASE_URL"
         if values.get(key):
             check_base_url(name, values[key])
             allowed.add(key)
     overrides = {k: v for k, v in values.items() if k in allowed and v}
+    overrides["FREEFALL_NEW_API"] = mode
     if (
         overrides.get("OPENAI_COMPATIBLE_API_KEY")
         and not (overrides.get("DASHSCOPE_API_KEY") or os.getenv("DASHSCOPE_API_KEY"))
@@ -179,11 +194,19 @@ def prepare(data):
         raise ValueError("应用共享仅适用于启用控件服务的后台任务，不能同时授权免确认切换或其他应用")
     if smart and (realtime or not (background or live)):
         raise ValueError("模型核验仅用于非实时执行任务")
-    from .desktop_actions import AUTHORIZATION
+    from .desktop_actions import AUTHORIZATION, TaskReview
     from .audio.winmm import validate_device
 
     validate_device(data.get("microphone"))
     authorization = data.get("authorization")
+    execution = data.get("execution_mode")
+    if execution is not None:
+        if execution not in ("cautious", *TaskReview.grants) or not (live or background) or (
+            realtime or navigation or authorization is not None or local_only or data.get("brain_url")
+            or data.get("replay") or app_scope or (background and data.get("uia") is not True)
+        ):
+            raise ValueError("执行模式仅适用于本机控制或指定窗口的后台任务")
+        smart = execution in TaskReview.grants
     if authorization is not None and (
         not isinstance(authorization, str) or authorization not in AUTHORIZATION or navigation
         or not background or app_scope or data.get("uia") is not True
@@ -209,6 +232,7 @@ def prepare(data):
     args.guide = guide
     args.local_only, args.smart, args.navigation = local_only, smart, navigation
     args.authorization = authorization
+    args.execution_mode = execution
     args.decision_provider = decision.strip() if smart else None
     args.application_scope = app_scope
     args.instant = None
@@ -251,7 +275,7 @@ def prepare(data):
     cfg.confirmations = True
     cfg.risk_check = "mutating"
     if live:
-        if not navigation and authorization in (None, "cautious"):
+        if execution not in TaskReview.grants and not navigation and authorization in (None, "cautious"):
             cfg.risk_threshold = 0.0
         cfg.risk_fast_path = False
     cfg.runs_dir = str(Path(cfg.data_dir) / "runs")
@@ -599,6 +623,9 @@ class Desktop:
             return 1
         if not args.canvas and not args.brain_url and not args.realtime and not args.guide and (args.local_only or args.provider != DEMO):
             args.instant = self.local.route(args)
+            if args.instant and args.execution_mode:
+                args.execution_mode = "cautious"
+                args.smart = False
             if not args.instant and args.local_only:
                 raise ValueError("未识别的本地指令，未发送给模型")
         if args.instant and self.journal:
@@ -675,6 +702,12 @@ class Desktop:
             prompt += f"本次仅在已选窗口允许滚动、低风险标签切换{extra}。写入、提交仍需逐项确认。"
         elif args.authorization:
             prompt += "每次输入和滚动均需单独确认。"
+        if args.execution_mode == "smart":
+            prompt += "智能模式将连续执行已核验的低风险浏览、搜索和导航。"
+        elif args.execution_mode == "autonomous":
+            prompt += "自主模式将连续执行已核验的导航、新建和草稿编辑。"
+        if args.execution_mode and args.smart:
+            prompt += "删除、发送、付款或无法核验的操作仍需确认。连按两次 Esc 停止。"
         if args.smart and not args.instant:
             prompt += f"核验模型 {args.decision_provider} 将接收画面与任务上下文，可能额外计费。"
         source = "本地即时指令" if args.instant else args.brain_url or args.live_model or cfg.provider

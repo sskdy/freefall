@@ -3,6 +3,7 @@ server that speaks /v1/chat/completions. OpenRouter subclasses this."""
 
 from __future__ import annotations
 
+import os
 from typing import AsyncIterator, Sequence
 from urllib.parse import urlsplit
 
@@ -128,9 +129,21 @@ def is_ollama(vendor: str, base_url: str) -> bool:
         return False
 
 
-def create(model: str, config, vendor: str = "openai-compatible") -> OpenAICompatibleProvider:
+def create(model: str, config, vendor: str = "openai-compatible"):
     key_vendor = vendor if vendor in config.key_envs else "openai-compatible"
     base_url = config.base_url(vendor)
+    if os.getenv("FREEFALL_NEW_API") == "1":
+        if vendor == "openai-compatible" and not getattr(config, "desktop_endpoint", ""):
+            from .openai_responses import OpenAIResponses
+
+            key = config.api_key(vendor)
+            if not key or not base_url:
+                raise ProviderError("New API requires a configured endpoint and key")
+            client = OpenAIResponses(model, api_key=key, base_url=base_url)
+            client.name = f"{vendor}:{model}"
+            return client
+        # Local adapters must not inherit the gateway credential.
+        key_vendor = vendor
     think_off = is_ollama(vendor, base_url) and not config.ollama_think(model)
     return OpenAICompatibleProvider(
         model,
