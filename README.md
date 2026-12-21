@@ -40,7 +40,7 @@
 
 ### 直接安装
 
-1. 确认系统为 Windows x64，已启用 .NET Framework 4.8。下载 [Freefall Windows 0.2.6 安装包（约 66 MiB）](https://github.com/sskdy/freefall/releases/download/windows-v0.2.6/Freefall-Windows-0.2.6-x64.msi)。
+1. 确认系统为 Windows x64，已启用 .NET Framework 4.8。下载 [Freefall Windows 0.2.6 安装包（约 54 MiB）](https://github.com/sskdy/freefall/releases/download/windows-v0.2.6/Freefall-Windows-0.2.6-x64.msi)。
 2. 退出正在运行的 Freefall，双击 MSI 为当前用户安装。在开始菜单搜索 **Freefall Windows** 并启动。
 3. 点击 **试用演示** 体验本机标注。按 **Ctrl + Alt + Space** 呼出面板，连按两次 **Esc** 停止任务。
 
