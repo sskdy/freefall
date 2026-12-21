@@ -33,6 +33,7 @@ namespace Freefall
     {
         public string BrainUrl = "", ExcludedApps = "";
         public bool AllowDrive = true, LocalVoice, RequireWindow;
+        // Also used for legacy JSON without an execution mode and failed reads.
         public string ExecutionMode = "cautious";
         public bool Strict { get { return ExecutionMode == "cautious"; } }
         public PlannerProfile[] Profiles = new PlannerProfile[0];
@@ -65,12 +66,22 @@ namespace Freefall
                 return key != null && Launch.Equals(key.GetValue("Freefall")); }
         }
 
+        internal static DesktopOptions Restore(string json, bool existingUser)
+        {
+            var value = json != null ? new JavaScriptSerializer().Deserialize<DesktopOptions>(json)
+                : existingUser ? new DesktopOptions() : new DesktopOptions { ExecutionMode = "autonomous" };
+            value.Validate();
+            return value;
+        }
+
         public static DesktopOptions Read()
         {
-            using (var key = Registry.CurrentUser.OpenSubKey(Path)) {
-                var json = key == null ? null : key.GetValue("Options") as string;
-                var value = json == null ? new DesktopOptions() : new JavaScriptSerializer().Deserialize<DesktopOptions>(json);
-                value.Validate();
+            using (var key = Registry.CurrentUser.OpenSubKey(Path))
+            using (var setup = Registry.CurrentUser.OpenSubKey(App.SetupKey)) {
+                bool existingUser = key != null || setup != null;
+                var value = Restore(key == null ? null : key.GetValue("Options") as string, existingUser);
+                // Persist before the wizard creates its own record on first launch.
+                if (!existingUser) value.Save(Startup);
                 return value;
             }
         }

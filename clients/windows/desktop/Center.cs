@@ -21,10 +21,12 @@ namespace Freefall
         string endpoint = "", projectModel;
         readonly Queue<string> connectionLog = new Queue<string>();
         Window sharing;
+        Button sharingStop;
+        string sharingScope;
         bool Remote { get { return !smoke && !String.IsNullOrWhiteSpace(options.BrainUrl); } }
         object Privacy()
         {
-            return new { drive = options.AllowDrive, voice = options.LocalVoice, window = options.RequireWindow,
+            return new { foreground = true, drive = options.AllowDrive, voice = options.LocalVoice, window = options.RequireWindow,
                 strict = options.Strict, excluded = options.ExcludedApps.Split('\n').Select(x => x.Trim()).Where(x => x != "").ToArray() };
         }
 
@@ -139,7 +141,8 @@ namespace Freefall
 
         void ShowSharing(string scope)
         {
-            var stop = new Button { Content = scope + "  ·  停止共享", Padding = new Thickness(14, 6, 14, 6),
+            sharingScope = scope;
+            var stop = sharingStop = new Button { Content = SharingLabel(), Padding = new Thickness(14, 6, 14, 6),
                 FontWeight = FontWeights.SemiBold };
             stop.SetResourceReference(Control.BackgroundProperty, "Danger");
             stop.SetResourceReference(Control.ForegroundProperty, "OnDanger");

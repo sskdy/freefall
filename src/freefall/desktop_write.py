@@ -32,6 +32,12 @@ async def write_answer(ui, data):
     selected = WindowId.parse(data.get("window"))
     enforce(data, [selected], drive=True)
     target = bind(selected)
+    if data.get("policy", {}).get("foreground"):
+        from .config import Config
+        from .safety import KillSwitch
+        from .window_focus import WindowFocus
+
+        ui.focus = WindowFocus(lambda: (target, None), KillSwitch(), Config().max_seconds)
     d = target.display
     controls = Controls(ui.automation, d)
     table = await controls.wait_for(1, d.width_pt, d.height_pt)
@@ -81,14 +87,18 @@ async def place_text(ui, target, table, n, label, text, *, current=lambda: True,
     prompt = f"{label}\n{EFFECTS[effect]}。不会按回车发送。\n\n{text}"
     if not await ui.ask(prompt, action=True):
         return dict(ok=False)
+    focus = getattr(ui, "focus", None)
+    if focus and not await focus.wait():
+        return stale
     if not current():
         return stale
     target.check()
     if native:
+        native.focus = focus
         updated = await ui.automation(op="el_focus", anchor=anchor)
         if not current() or updated != ref or native.edit_snapshot(updated) != snapshot:
             return stale
-        native._edit(target.check(), ref["hwnd"], (), text, expected_state=snapshot)
+        native._edit(native.checked_root(), ref["hwnd"], (), text, expected_state=snapshot)
     else:
         result = await ui.automation(op="el_type" if el.get("edit") else "commit_write", anchor=anchor, text=text)
         if result.get("verified") is not True or result.get("ok") is not True:

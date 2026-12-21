@@ -38,6 +38,7 @@ class Executor:
         self.elements = elements
         self.system_actions = None
         self.current_frame = None
+        self.focus = None
         self.clock = clock
         self.killswitch = killswitch or KillSwitch()
         self.live = live
@@ -50,6 +51,10 @@ class Executor:
 
     async def execute(self, cmd: Command, frame: Frame | None) -> ExecResult:
         res = ExecResult(cmd)
+        # Confirmation can itself take focus. Wait before binding the frame,
+        # so all normal stale-target and control checks run after resumption.
+        if self.focus and not await self.focus.wait():
+            return ExecResult(cmd, error="stale_target")
         bind_frame = getattr(self.backend, "bind_frame", None)
         if bind_frame and self.live and cmd.verb in ELEMENT_VERBS | INPUT_VERBS:
             try:

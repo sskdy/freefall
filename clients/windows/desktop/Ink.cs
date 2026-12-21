@@ -27,7 +27,19 @@ namespace Freefall
             excluded = CaptureProtection.Apply(surface, prefs.HideInkFromCapture());
         }
         readonly List<Mark> marks = new List<Mark>();
-        public bool Visible { get { return surface.IsVisible; } }
+        bool paused;
+        public bool Visible { get { return surface.IsVisible && !paused; } }
+
+        public void Pause(bool value)
+        {
+            if (paused == value) return;
+            paused = value;
+            // Keep tracking anchors while transparent. A hidden control can
+            // still invalidate its mark, but time away doesn't consume its life.
+            surface.Opacity = paused ? 0 : 1;
+            foreach (var mark in marks) mark.Pause(paused);
+            if (VisibilityChanged != null) VisibilityChanged(Visible);
+        }
         public event Action<bool> VisibilityChanged;
         public bool Kept { get { return marks.Any(m => m.Keep); } }
         public int Count { get { return marks.Count; } }
@@ -39,6 +51,13 @@ namespace Freefall
             public string Id, Anchor;
             public Vector Shift;
             public bool Keep;
+            public AnimationClock Fade;
+            public void Pause(bool value)
+            {
+                if (Fade == null) return;
+                if (value) Fade.Controller.Pause();
+                else Fade.Controller.Resume();
+            }
             public Rect Bounds = Rect.Empty;
             public readonly Canvas Layer = new Canvas { IsHitTestVisible = false };
 
@@ -212,7 +231,7 @@ namespace Freefall
 
         public void Follow(Dictionary<string, object> offsets, ArrayList bounds)
         {
-            if (!Visible) return;
+            if (!surface.IsVisible) return;
             var b = bounds.Cast<object>().Select(Convert.ToDouble).ToArray();
             if (b[2] != region[2] || b[3] != region[3]) { Clear(); return; }
             foreach (var mark in marks.Where(m => m.Anchor != null).ToArray()) {
@@ -252,7 +271,7 @@ namespace Freefall
             bool keep = style.ContainsKey("keep") && (bool)style["keep"];
             if (keep && marks.Count(m => m.Keep) >= MaxKept) return;
             if (marks.Count >= MaxVisible) Remove(marks.First(m => !m.Keep));
-            if (!Visible) {
+            if (!surface.IsVisible) {
                 var b = bounds.Cast<object>().Select(Convert.ToDouble).ToArray();
                 region = b;
                 canvas.Width = b[2];
@@ -274,7 +293,9 @@ namespace Freefall
                     Remove(mark);
                     if (marks.Count == 0) surface.Hide();
                 };
-                mark.Layer.BeginAnimation(UIElement.OpacityProperty, fade);
+                mark.Fade = fade.CreateClock();
+                mark.Layer.ApplyAnimationClock(UIElement.OpacityProperty, mark.Fade);
+                if (paused) mark.Pause(true);
             }
         }
     }

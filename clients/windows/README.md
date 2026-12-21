@@ -136,6 +136,15 @@ Without a configured default the app starts in offline demo mode. Keep
   Automatic tab approval is unavailable with application sharing.
 - **Esc twice** stops a running task. The tray menu also has a stop command.
   Input hooks may miss keys while an elevated application has focus.
+- **Switching windows** in the WPF client pauses delivery of single-window
+  commands and hides the pointer and ink. Switch back to the same window to
+  continue. Pending input still has to pass the usual identity, geometry,
+  permission and control checks. An action already sent to Windows cannot be
+  recalled. A lost target or an expired task can require a new request.
+  Capture, model calls and confirmation deadlines can continue during a pause.
+  The stop button remains available. This follows the current target in Live
+  workspaces and application-following mode. Whole-display sharing and
+  read-only composite views do not have a single foreground target.
 - **只共享一个窗口** starts with one selected top-level window. Leave
   **合成同进程窗口** and application following off to keep that boundary.
   Capture follows moves and resizes of the same window.
@@ -179,10 +188,12 @@ memory. The optional local task archive can still record the request text.
 ### Authorization and verification
 
 Choose **设置 → 隐私 → 任务执行模式**. The preference persists across restarts.
-Each new task still needs an initial grant. For desktop control and single-window background tasks,
+New Windows profiles default to **自主**. Upgrades keep saved modes. Older profiles
+with setup or desktop preferences but no saved mode retain **谨慎**.
+For desktop control and single-window background tasks,
 **谨慎** asks before each input, **智能** allows verified navigation and search, and **自主**
-also allows reversible draft edits and new documents. Sensitive or uncertain actions,
-external launches and clipboard replacement still prompt. Press Esc twice to stop.
+starts with the user's task submission and skips risk scoring and per-step confirmation.
+This includes sending and deleting. Hard blocks and window boundaries still apply. Press Esc twice to stop.
 
 For **Live · 单窗口操作** or **Live · 跨窗口协作**, the saved choice selects the
 default navigation policy below. You can change it for the current session.
@@ -202,7 +213,7 @@ adds a second visual risk check for eligible controls. It sends the active
 window and action context to the planner and can incur additional charges.
 Failed checks return to manual approval.
 
-**智能** and **自主** use extra calls with screenshots and task context in
+**智能** uses extra calls with screenshots and task context in
 non-Live control and background tasks. Enter an image-capable
 `vendor:model` or set `FREEFALL_DECISION_PROVIDER` in the project `.env`.
 A blank field uses the planner. A different verifier uses its own provider

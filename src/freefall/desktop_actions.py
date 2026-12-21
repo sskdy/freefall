@@ -13,7 +13,7 @@ from pathlib import Path
 from . import instant
 from .act.mapping import Mapping
 from .brain import Brain, RunResult
-from .commands import MUTATING, Command, parse_line
+from .commands import MUTATING, POINTER, Command, parse_line
 from .decide.base import MalformedDecision, Question
 from .open_links import instant_link, link_error
 from .safety import SafetyGate, Verdict
@@ -228,8 +228,9 @@ def write_picture(png):
 
 
 class SystemActions:
-    def __init__(self, private):
+    def __init__(self, private, *, direct=False):
         self.private = private
+        self.direct = direct
         self.pending = None
 
     def resolve(self, name):
@@ -252,6 +253,8 @@ class SystemActions:
             if not live:
                 self.resolve(cmd.args["text"])
                 return
+            if self.direct:
+                self.describe(cmd)
             approved, self.pending = self.pending, None
             if not approved or approved[0] != cmd.args["text"] or self.private:
                 raise ValueError("打开目标已变化")
@@ -298,7 +301,7 @@ AUTHORIZATION = {
 class TaskReview:
     """Ask about scope and risk in one request against the same observation."""
 
-    grants = {"smart": {"navigate"}, "autonomous": {"navigate", "draft"}}
+    grants = {"smart": {"navigate"}}
 
     def __init__(self, decider, mode, task):
         self.decider = decider
@@ -337,6 +340,10 @@ class DesktopGate(SafetyGate):
     def __init__(self, *args, navigation=False, authorization=None, execution_mode=None, task="", **kwargs):
         super().__init__(*args, **kwargs)
         self.execution_mode = execution_mode
+        if execution_mode == "autonomous":
+            self.mode = "off"
+            self.confirmations = False
+            self.fast_path = False
         if execution_mode in TaskReview.grants:
             self.decider = TaskReview(self.decider, execution_mode, task)
             self.fast_path = False
@@ -354,7 +361,7 @@ class DesktopGate(SafetyGate):
 
     async def assess(self, cmd, frame=None, context="", **kwargs):
         result = await super().assess(cmd, frame, context, **kwargs)
-        if result.action != "allow" or not self.live:
+        if result.action != "allow" or not self.live or self.execution_mode == "autonomous":
             return result
         if self.execution_mode and cmd.verb in MUTATING:
             if self.execution_mode == "cautious" or self.held or kwargs.get("held"):
@@ -401,6 +408,12 @@ class DesktopGate(SafetyGate):
         return Verdict("confirm", "操作需要单独授权")
 
     def ordered_verdict(self, cmd, verdict):
+        if self.execution_mode == "autonomous":
+            # Recheck hard denials against the keys actually held at dispatch.
+            checked = super().ordered_verdict(cmd, verdict)
+            if checked.action == "confirm":
+                return Verdict("allow", "autonomous task")
+            return checked
         if self.execution_mode and self.held and cmd.verb in MUTATING and verdict.action == "allow":
             return Verdict("confirm", "当前有按键或鼠标按住")
         if self.authorization and self.held and cmd.verb in {"el_press", "scroll"} and verdict.action == "allow":
@@ -413,8 +426,27 @@ class DesktopBrain(Brain):
 
     last_edit = None
     _needs_observation = False
+    _refresh_after = None
+    # Allow the same capture startup budget as Brain.run, including a static-screen heartbeat.
+    refresh_timeout_s = 5.0
 
     async def _turn(self, turn):
+        if turn == 1 and not self.cfg.background and not self.cfg.guide:
+            self.hints.append(
+                "Finish all requested steps. For ordered results, wait for loading, then scan top to bottom. "
+                "If the target is below the viewport, scroll over the content in small overlapping steps, "
+                "checking each new screen for the first match. Preserve the original query. "
+                "At the end of a page, follow visible pagination in order if the task allows it. "
+                "Stop if no more results are available or there is no progress. "
+                "Verify the requested destination on screen before declaring success."
+            )
+        if self._refresh_after is not None:
+            cutoff = self._refresh_after
+            fresh = await self.ring.wait_for(lambda frame: frame.t > cutoff, self.refresh_timeout_s)
+            if fresh is None or self.killswitch.stopped:
+                self.killswitch.trigger("目标变化后未获得新画面，已停止操作")
+                return 0, True
+            self._refresh_after = None
         self._needs_observation = False
         return await super()._turn(turn)
 
@@ -429,7 +461,7 @@ class DesktopBrain(Brain):
         await super()._dispatch(cmd, timing, frame, assessment, plan)
         if timing.extra.get("injected"):
             self.last_edit = cmd if cmd.verb == "el_type" else None
-            if getattr(self.gate, "execution_mode", None) in TaskReview.grants and cmd.verb in MUTATING:
+            if getattr(self.gate, "execution_mode", None) in ("smart", "autonomous") and cmd.verb in MUTATING:
                 # The next command in a streamed batch was assessed against the
                 # old target. Replan before injecting another task-scoped action.
                 self._needs_observation = True
@@ -454,14 +486,23 @@ class DesktopBrain(Brain):
     max_stale_replans = 2
 
     def _action_failed(self, cmd, error):
-        if (error == "stale_target" and self.cfg.background and self.stale_replans < self.max_stale_replans
-                and not self.killswitch.stopped):
+        if (error == "stale_target" and self.stale_replans < self.max_stale_replans
+                and not self.killswitch.stopped and (self.cfg.background or (
+                    cmd.verb in POINTER and not self.gate.held and not self._releasing))):
             self.stale_replans += 1
+            self._needs_observation = True
             self._refused_turn = True
             self._done_summary = None
             if self.elements:
                 self.elements.clear()
-            self.feedback.append("Target changed before dispatch. Review fresh controls. Never retry by pixel.")
+            if self.cfg.background:
+                self.feedback.append("Target changed before dispatch. Review fresh controls. Never retry by pixel.")
+            else:
+                self._refresh_after = self.clock.now()
+                self.feedback.append(
+                    f"{cmd.verb} was not executed. Locate the target again on the new screenshot. "
+                    "Continue from visible progress without replaying old coordinates or completed steps."
+                )
             self.print("控件已变化，已放弃原计划的后续步骤，正在重新定位。")
             return
         super()._action_failed(cmd, error)

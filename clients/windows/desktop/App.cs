@@ -251,6 +251,7 @@ namespace Freefall
             secret.PasswordChanged += delegate { Btn("Save").IsEnabled = secret.SecurePassword.Length > 0; };
             Btn("Save").IsEnabled = false;
             handle = new WindowInteropHelper(panel).EnsureHandle();
+            foregroundTimer.Tick += delegate { RefreshForeground(); };
             CaptureProtection.Register(panel);
             panel.MaxHeight = SystemParameters.WorkArea.Height;
             Get<DockPanel>("Header").MouseLeftButtonDown += (s, e) => panel.DragMove();
@@ -312,6 +313,7 @@ namespace Freefall
                 if (worker != null) { e.Cancel = true; Stop(); }
             };
             panel.Closed += delegate {
+                foregroundTimer.Stop();
                 Microsoft.Win32.SystemEvents.UserPreferenceChanged -= WatchTheme;
                 if (automation != null) automation.Dispose();
                 if (idleHost != null) idleHost.Dispose();
@@ -582,7 +584,8 @@ namespace Freefall
             Visible("Mic", !Realtime);
             Visible("AutoSend", !Realtime);
             Visible("Recent", !Realtime && recent.Items.Count > 1);
-            Btn("Start").Content = Realtime ? "启动 Live" : Background ? "后台执行" : Drive ? "请求控制" :
+            Btn("Start").Content = TaskExecution && options.ExecutionMode == "autonomous" ? "自主执行" :
+                Realtime ? "启动 Live" : Background ? "后台执行" : Drive ? "请求控制" :
                 Guide ? "开始指导" : Demo ? "试用演示  ↵" : "开始预演  ↵";
             bool editable = !saving && !speech.Active;
             Get<Expander>("VoiceSettings").IsEnabled = editable && worker == null;
@@ -591,7 +594,7 @@ namespace Freefall
             Visible("ExecutionSummary", TaskExecution);
             Get<TextBlock>("ExecutionSummary").Text = options.Strict ? "谨慎模式 · 逐步确认" :
                 options.ExecutionMode == "smart" ? "智能模式 · 自动导航，写入前确认" :
-                "自主模式 · 连续执行低风险操作，敏感步骤仍需确认";
+                "自主模式 · 直接执行，不逐步确认 · 连按两次 Esc 停止";
             Visible("AppScope", Background && SelectedMode != Mode.Workspace);
             Get<CheckBox>("AppScope").IsEnabled = editable && !options.RequireWindow && options.ExcludedApps == "";
             Visible("Authorization", Realtime && Background && !AppScope);
@@ -599,7 +602,7 @@ namespace Freefall
             Get<CheckBox>("LocalOnly").IsEnabled = editable && !Remote;
             Visible("NativeVoice", Cloud);
             Get<CheckBox>("Speak").IsEnabled = !NativeVoice;
-            Visible("DecisionModel", TaskExecution && !options.Strict);
+            Visible("DecisionModel", TaskExecution && options.ExecutionMode == "smart");
             Btn("PolishReply").IsEnabled = editable && !Demo && !LocalOnly;
             Btn("WriteReply").IsEnabled = options.AllowDrive && editable && !listing && !Drive && !Realtime && !AppScope && worker == null;
             Get<StackPanel>("ExecutionOptions").IsEnabled = editable;
@@ -774,6 +777,7 @@ namespace Freefall
                 Visible("Stop", true);
                 Status("正在启动…");
                 panel.Hide();
+                WatchWindow(request.canvas ? null : request.window);
                 buddy.Show(home, "正在准备…");
                 buddy.Label("正在分析…", Buddy.State.Thinking);
                 if (!smoke && !writing) {
@@ -797,7 +801,7 @@ namespace Freefall
             }
             finally
             {
-                if (sharing != null) { var badge = sharing; sharing = null; badge.Close(); }
+                if (sharing != null) { var badge = sharing; sharing = null; sharingStop = null; badge.Close(); }
                 LogBrain(stopping ? "已撤销" : "请求结束");
                 recovery = null;
                 wake = null;
@@ -833,7 +837,10 @@ namespace Freefall
                 string result = stopping ? "任务已停止" : speechError ?? outcome;
                 Status(storageWarning == null ? result : result + " · " + storageWarning);
                 if (closing) panel.Close();
-                else if (!smoke) ShowPanel();
+                else if (!smoke) {
+                    RefreshForeground();
+                    if (!paused || stopping) ShowPanel();
+                }
             }
         }
 
@@ -895,6 +902,7 @@ namespace Freefall
                     automation.Dispose();
                     ink.Clear();
                     automation = new AutomationBridge(ink, shared[0].Tag, true);
+                    WatchWindow(shared[0].Tag);
                     Record("当前应用窗口 · " + msg["title"]);
                     buddy.Label("应用窗口 · " + msg["title"]);
                     break;
@@ -903,6 +911,7 @@ namespace Freefall
                     automation.Dispose();
                     ink.Clear();
                     automation = new AutomationBridge(ink, shared[activeWindow].Tag, Background);
+                    WatchWindow(shared[activeWindow].Tag);
                     Record("当前窗口 " + (activeWindow + 1) + " · " + shared[activeWindow].Content);
                     buddy.Label("Live · 窗口 " + (activeWindow + 1));
                     break;
@@ -1001,6 +1010,7 @@ namespace Freefall
                     if (actions.Count == 0) Details(text);
                     break;
                 case "mark":
+                    RefreshForeground();
                     ink.Draw((string)msg["shape"], (ArrayList)msg["bounds"], (ArrayList)msg["geometry"],
                         (Dictionary<string, object>)msg["style"], msg.ContainsKey("anchor") ? (string)msg["anchor"] : null);
                     break;
@@ -1058,7 +1068,7 @@ namespace Freefall
             token = null;
             Visible("Consent", false);
             panel.Hide();
-            if (allow && (!Realtime || Drive)) {
+            if (allow && watchedWindow == IntPtr.Zero && (!Realtime || Drive)) {
                 allow = previous != IntPtr.Zero && previous != handle &&
                     (GetForegroundWindow() == previous || (SetForegroundWindow(previous) && GetForegroundWindow() == previous));
             }

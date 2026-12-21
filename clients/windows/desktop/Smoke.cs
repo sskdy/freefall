@@ -10,15 +10,20 @@ namespace Freefall
         [System.Runtime.InteropServices.DllImport("user32.dll")]
         static extern bool GetWindowDisplayAffinity(IntPtr hwnd, out uint affinity);
 
-        void CheckPresentation()
+        internal static void CheckStoredOptions()
         {
             var json = new JavaScriptSerializer();
-            var legacy = json.Deserialize<DesktopOptions>("{}");
-            if (!legacy.Strict || !json.Deserialize<DesktopOptions>("{\"Strict\":true}").Strict)
+            var first = DesktopOptions.Restore(null, false);
+            if (first.ExecutionMode != "autonomous" ||
+                DesktopOptions.Restore(json.Serialize(first), true).ExecutionMode != first.ExecutionMode)
+                throw new InvalidOperationException("First-run mode did not persist");
+            var legacy = DesktopOptions.Restore("{}", false);
+            if (!legacy.Strict || !DesktopOptions.Restore(null, true).Strict ||
+                !DesktopOptions.Restore("{\"Strict\":true}", true).Strict)
                 throw new InvalidOperationException("Legacy options lost cautious mode");
             foreach (string modeName in new[] { "cautious", "smart", "autonomous" }) {
                 var saved = new DesktopOptions { ExecutionMode = modeName };
-                var restored = json.Deserialize<DesktopOptions>(json.Serialize(saved));
+                var restored = DesktopOptions.Restore(json.Serialize(saved), false);
                 restored.Validate();
                 if (restored.ExecutionMode != modeName) throw new InvalidOperationException("Execution mode changed");
             }
@@ -26,6 +31,11 @@ namespace Freefall
             legacy.ProtectCapture = false;
             if (json.Deserialize<DesktopOptions>(json.Serialize(legacy)).ProtectCapture)
                 throw new InvalidOperationException("Capture preference did not round-trip");
+        }
+
+        void CheckPresentation()
+        {
+            CheckStoredOptions();
             var previous = options.ProtectCapture;
             try {
                 foreach (bool protect in new[] { false, true }) {
@@ -155,13 +165,20 @@ namespace Freefall
             ink.Clear();
             ink.Draw("box", bounds, area, null, "moving");
             var offsets = new Dictionary<string, object> { { "moving", new ArrayList { 100, 0 } } };
+            ink.Pause(true);
+            if (ink.Visible || ink.Count != 1) throw new InvalidOperationException("Hidden mark lost");
             ink.Follow(offsets, bounds);
+            ink.Pause(false);
+            if (!ink.Visible) throw new InvalidOperationException("Mark failed to resume");
             ink.Draw("erase", bounds, area);
             if (ink.Count != 1) throw new InvalidOperationException("Mark stayed at stale coordinates");
             ink.Draw("erase", bounds, new ArrayList { x+100, y, 50, 50 });
             if (ink.Count != 0) throw new InvalidOperationException("Mark did not follow control");
             ink.Draw("box", bounds, area, step, "removed");
+            ink.Pause(true);
             ink.Follow(offsets, bounds);
+            ink.Pause(false);
+            if (ink.Visible) throw new InvalidOperationException("Lost anchor reappeared");
             if (ink.Count != 0) throw new InvalidOperationException("Removed control still marked");
             ink.Draw("step", bounds, origin, step);
             ink.Draw("box", bounds, area, step);

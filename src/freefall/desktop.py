@@ -29,6 +29,9 @@ from .window_session import MAX_WINDOWS, WindowId
 # Bounded UTF-8 request including the optional recent turns and escaped text.
 MAX_LINE = 128 * 1024
 DEMO = "fake:demo"
+# One visual review per observation. Bound queueing and inference by the
+# average time available per turn, even on a slow gateway.
+MAX_REVIEW_SECONDS = 12.0
 
 
 def _shared_bailian_workspace(values):
@@ -66,6 +69,23 @@ def _shared_bailian_workspace(values):
 def project_env(path: Path):
     """Read only provider settings from the launcher's explicit project root."""
     values = dotenv_values(path, encoding="utf-8-sig", interpolate=False) if path.is_file() else {}
+    from .config import _private_gateway, validate_private_gateway
+
+    grant = values.get("FREEFALL_NEW_API_HTTP_ENDPOINT") or ""
+    if grant and values.get("FREEFALL_NEW_API") == "1" and grant == values.get("FREEFALL_OPENAI_COMPATIBLE_BASE_URL"):
+        validate_private_gateway(grant)
+    else:
+        grant = ""
+    token = _private_gateway.set(grant)
+    try:
+        with _project_settings(values, grant) as selected:
+            yield selected
+    finally:
+        _private_gateway.reset(token)
+
+
+@contextmanager
+def _project_settings(values, grant):
     selected = (values.get("FREEFALL_PROVIDER") or "").strip() or DEMO
     vendor, model = split_spec(selected)
     if vendor not in VENDORS or (not model and vendor not in ("chatgpt", "codex")) or not selected.isprintable():
@@ -78,7 +98,7 @@ def project_env(path: Path):
     if mode == "1":
         from .desktop_center import address
 
-        gateway = address(values.get("FREEFALL_OPENAI_COMPATIBLE_BASE_URL"), "https", "http")
+        gateway = grant or address(values.get("FREEFALL_OPENAI_COMPATIBLE_BASE_URL"), "https", "http")
         key = (values.get("OPENAI_COMPATIBLE_API_KEY") or "").strip()
         if not gateway.endswith("/v1") or not key:
             raise ValueError("New API 需要以 /v1 结尾的地址和 OPENAI_COMPATIBLE_API_KEY")
@@ -201,7 +221,7 @@ def prepare(data):
     authorization = data.get("authorization")
     execution = data.get("execution_mode")
     if execution is not None:
-        if execution not in ("cautious", *TaskReview.grants) or not (live or background) or (
+        if execution not in ("cautious", "autonomous", *TaskReview.grants) or not (live or background) or (
             realtime or navigation or authorization is not None or local_only or data.get("brain_url")
             or data.get("replay") or app_scope or (background and data.get("uia") is not True)
         ):
@@ -259,7 +279,8 @@ def prepare(data):
     if type(args.canvas) is not bool or args.canvas and (not window or live or local_only):
         raise ValueError("应用多窗口画面只支持选定窗口后的预演与指导")
     args.excluded = enforce(data, [window, *partners] if window else [], drive=live,
-                            relaxed=smart or navigation or bool(AUTHORIZATION.get(authorization)))
+                            relaxed=execution == "autonomous" or smart or navigation or bool(AUTHORIZATION.get(authorization)))
+    args.foreground = private and not args.canvas and data.get("policy", {}).get("foreground", False)
     args.brain_url = brain_url(data["brain_url"]) if data.get("brain_url") else ""
     if args.brain_url:
         if smart or navigation or AUTHORIZATION.get(authorization) or local_only or data.get("replay"):
@@ -272,9 +293,16 @@ def prepare(data):
     if not local_only:
         profile(cfg, data)
     cfg.dry_run = not live
-    cfg.confirmations = True
-    cfg.risk_check = "mutating"
+    if execution == "autonomous" and not background and not cfg.max_turns:
+        # A single-input turn needs a separate observation to verify progress.
+        actions = cfg.turns_for("drive")
+        cfg.max_turns = actions + actions
+    cfg.confirmations = execution != "autonomous"
+    cfg.risk_check = "mutating" if cfg.confirmations else "off"
     if live:
+        if execution in TaskReview.grants:
+            budget = min(MAX_REVIEW_SECONDS, cfg.max_seconds / cfg.turns_for("drive"))
+            cfg.risk_timeout_s = max(cfg.risk_timeout_s, budget)
         if execution not in TaskReview.grants and not navigation and authorization in (None, "cautious"):
             cfg.risk_threshold = 0.0
         cfg.risk_fast_path = False
@@ -290,6 +318,7 @@ class Desktop:
         self.system_actions = None
         self.decision_config = None
         self.application_capture = None
+        self.focus = None
         self.send = send
         self.pending = None
         self.choice_count = 0
@@ -325,7 +354,7 @@ class Desktop:
             raise RuntimeError("控件查询繁忙")
         self.query = token, answer
         try:
-            self.send(dict(type="uia", id=token, **request))
+            self.send(dict(type="uia", id=token, foreground=self.focus is not None, **request))
             async with asyncio.timeout(6):
                 response = await answer
             if response.get("failed"):
@@ -406,6 +435,8 @@ class Desktop:
                     answer.set_result(allowed)
 
     async def ask(self, prompt, timeout=60, *, action=False, window=None, choices=()):
+        if action and self.focus and not await self.focus.wait():
+            return False
         if self.pending is not None:
             return False
         token = secrets.token_hex(16)
@@ -595,7 +626,7 @@ class Desktop:
     async def _run(self, args, cfg, data):
         from .desktop_actions import SystemActions
 
-        self.system_actions = SystemActions(private=args.window is not None)
+        self.system_actions = SystemActions(private=args.window is not None, direct=args.execution_mode == "autonomous")
         self.vision = args.vision
         if args.canvas:
             scope = f"同一进程最多 {MAX_WINDOWS} 个可见窗口（含其他文档、新弹窗，按实际位置合成）"
@@ -623,7 +654,7 @@ class Desktop:
             return 1
         if not args.canvas and not args.brain_url and not args.realtime and not args.guide and (args.local_only or args.provider != DEMO):
             args.instant = self.local.route(args)
-            if args.instant and args.execution_mode:
+            if args.instant and args.smart:
                 args.execution_mode = "cautious"
                 args.smart = False
             if not args.instant and args.local_only:
@@ -704,14 +735,14 @@ class Desktop:
             prompt += "每次输入和滚动均需单独确认。"
         if args.execution_mode == "smart":
             prompt += "智能模式将连续执行已核验的低风险浏览、搜索和导航。"
-        elif args.execution_mode == "autonomous":
-            prompt += "自主模式将连续执行已核验的导航、新建和草稿编辑。"
         if args.execution_mode and args.smart:
             prompt += "删除、发送、付款或无法核验的操作仍需确认。连按两次 Esc 停止。"
         if args.smart and not args.instant:
             prompt += f"核验模型 {args.decision_provider} 将接收画面与任务上下文，可能额外计费。"
         source = "本地即时指令" if args.instant else args.brain_url or args.live_model or cfg.provider
-        if args.live and not await self.ask(f"{source} · {prompt}\n{args.text}"):
+        # In autonomous mode the user's Start action grants this one task.
+        direct = args.execution_mode == "autonomous"
+        if args.live and not direct and not await self.ask(f"{source} · {prompt}\n{args.text}"):
             self.send({"type": "cancelled"})
             return 1
         from .server.session import Session

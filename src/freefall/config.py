@@ -17,6 +17,7 @@ import math
 import os
 import sys
 import tomllib
+from contextvars import ContextVar
 from dataclasses import dataclass, field, fields
 from pathlib import Path
 from typing import Any
@@ -138,6 +139,24 @@ def ws_proxy(url: str) -> bool | None:
     return None if _is_loopback(urlsplit(url).hostname) else True
 
 
+_private_gateway = ContextVar("private_gateway", default="")
+
+
+def direct_gateway(url: str) -> bool:
+    return bool(url) and url == _private_gateway.get()
+
+
+def validate_private_gateway(url: str) -> None:
+    """Only literal RFC 1918 addresses, with no credentials or ambiguous URL components."""
+    parts = urlsplit(url)
+    ip = ipaddress.IPv4Address(parts.hostname or "")
+    port = f":{parts.port}" if parts.port else ""
+    if url != f"http://{ip}{port}/v1" or not any(
+        ip in ipaddress.ip_network(net) for net in ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16")
+    ):
+        raise ValueError("New API 明文例外仅支持明确指定的内网 IPv4 地址和 /v1 路径")
+
+
 def check_base_url(vendor: str, url: str) -> None:
     """Raise ValueError for a provider URL that would leak keys or screenshots.
 
@@ -156,6 +175,8 @@ def check_base_url(vendor: str, url: str) -> None:
     if parts.scheme not in ("http", "https") or not host:
         raise ValueError(f"base URL for {vendor!r} must be an http:// or https:// URL")
     cleartext_ok = os.environ.get("FREEFALL_ALLOW_CLEARTEXT_BASE_URL") == "1"
+    if vendor in ("openai-compatible", "dashscope") and direct_gateway(url):
+        return
     if parts.scheme == "http" and not _is_loopback(host) and not cleartext_ok:
         raise ValueError(
             f"base URL for {vendor!r} uses cleartext http:// to {host!r}, which would send keys and screenshots "

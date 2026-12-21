@@ -67,3 +67,24 @@ def test_invalid_gateway(tmp_path, url, key):
 def test_local_gateway(tmp_path):
     with gateway(tmp_path, "http://127.0.0.1:3000/v1"):
         assert bailian_asr({}).url().startswith("ws://127.0.0.1:3000/v1/realtime?")
+
+
+def test_private_http_requires_exact_grant(tmp_path):
+    from freefall.config import check_base_url
+
+    base = "http://10.11.12.13:3210/v1"
+    path = tmp_path / ".env"
+    gateway(tmp_path, base)
+    with pytest.raises(ValueError), project_env(path):
+        pass
+    with path.open("a") as out:
+        out.write(f"FREEFALL_NEW_API_HTTP_ENDPOINT={base}\n")
+    with project_env(path):
+        assert bailian_asr({}).url().startswith("ws://10.11.12.13:3210/v1/realtime?")
+        for other in [base + "/other", base.replace("3210", "3211"), base.replace(".13:", ".14:")]:
+            with pytest.raises(ValueError):
+                check_base_url("dashscope", other)
+        with pytest.raises(ValueError):
+            check_base_url("openai", base)
+    with pytest.raises(ValueError):
+        check_base_url("dashscope", base)

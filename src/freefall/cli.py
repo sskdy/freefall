@@ -816,7 +816,18 @@ async def _run_async(args, cfg: Config, *, desktop=None) -> int:
                 elements.apply_native = apply_native
         else:
             inputs = make_input_backend(live)
-        return Executor(inputs, clock, killswitch, live=live, elements=elements)
+        result = Executor(inputs, clock, killswitch, live=live, elements=elements)
+        if desktop and getattr(args, "foreground", False):
+            from .window_focus import WindowFocus
+
+            desktop.focus = result.focus = WindowFocus(
+                lambda: (source.target, source.revision), killswitch, cfg.max_seconds
+            )
+            if background:
+                inputs.focus = result.focus
+                if elements is not None:
+                    elements.focus = result.focus
+        return result
 
     controls = desktop.controls if desktop is not None else None
     executor = make_executor(backend, controls)
@@ -912,6 +923,13 @@ async def _run_async(args, cfg: Config, *, desktop=None) -> int:
         ),
     )
 
+    if desktop is not None and getattr(args, "execution_mode", None) == "autonomous":
+        # The planner observes the next frame itself. Do not run auxiliary
+        # decisions that interrupt the turn or mark a task complete early.
+        brain_options["config"].replan_check = False
+        brain_options["config"].early_done_threshold = None
+        brain_options["config"].verify_done = False
+
     if getattr(args, "brain_url", ""):
         from .desktop_remote import RemoteBrain
         brain = RemoteBrain(**brain_options)
@@ -923,7 +941,7 @@ async def _run_async(args, cfg: Config, *, desktop=None) -> int:
     else:
         brain = DesktopBrain(**brain_options) if desktop is not None else Brain(**brain_options)
     if desktop is not None and not local_request and not guide and not streaming:
-        if getattr(args, "execution_mode", None) and args.smart:
+        if getattr(args, "execution_mode", None) in ("smart", "autonomous"):
             brain.hints.append(
                 "Continue the original task across observations. Emit one input action per observation, "
                 "then check the new screen before proceeding. Do not repeat a completed operation."

@@ -18,6 +18,7 @@ class Controls(ElementStore):
         super().__init__()
         self.rpc = rpc
         self.apply_native = None
+        self.focus = None
         self.verified = None
         self.display = display
         self.lock = asyncio.Lock()
@@ -126,6 +127,10 @@ class Controls(ElementStore):
                 self.clear()
             return result["error"]
         if "hwnd" in result:
+            # UIA lookup crosses a process boundary. Focus may have changed
+            # during the lookup, before any native input has been sent.
+            if self.focus and not await self.focus.wait():
+                return "stale_target"
             if not self.apply_native or not self.anchor(cmd):
                 return "stale_target"
             try:

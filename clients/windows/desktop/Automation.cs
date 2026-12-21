@@ -24,6 +24,7 @@ namespace Freefall
         [DllImport("user32.dll")] static extern bool IsIconic(IntPtr h);
         [DllImport("user32.dll")] static extern bool GetWindowRect(IntPtr h, out NativeRect rect);
         [DllImport("user32.dll")] static extern IntPtr GetAncestor(IntPtr h, int flag);
+        [DllImport("user32.dll")] static extern IntPtr GetForegroundWindow();
         struct NativeRect { public int Left, Top, Right, Bottom; }
 
         // Translate standard UIA ControlType metadata to the shared element schema.
@@ -375,8 +376,12 @@ namespace Freefall
 
         object Action(Map request, string op, Rect root)
         {
+            // Resolving an element may block in another process. Recheck on
+            // this side of the pipe before invoking a mutating provider.
+            bool guarded = request.ContainsKey("foreground") && (bool)request["foreground"];
             string id = (string)request["anchor"];
             if (selection != null && id == selection && op == "el_type" && root == original) {
+                if (guarded && GetForegroundWindow() != handle) return new { error = "stale_target" };
                 string reason = office.ReplaceSelection((string)request["text"]);
                 if (reason != null) return new { error = reason };
                 selection = null;
@@ -390,6 +395,7 @@ namespace Freefall
             if ((op == "el_type" && !t.Writable) || (op == "el_press" && t.Press == null))
                 return new { error = "unsupported_pattern" };
             if (op == "el_type" && office != null && office.IsSheet && t.Kind == ControlType.DataItem) {
+                if (guarded && GetForegroundWindow() != handle) return new { error = "stale_target" };
                 string error = office.Replace(t.Box, t.Name, (string)request["text"]);
                 if (error != null) return new { error };
                 return new { ok = true, verified = true };
@@ -442,6 +448,7 @@ namespace Freefall
                     text = range.Original.Substring(0, range.Start) + (string)request["text"] +
                         range.Original.Substring(range.End);
                 } else text = (string)request["text"];
+                if (guarded && GetForegroundWindow() != handle) return new { error = "stale_target" };
                 if (op == "commit_write" && NativeEditor(info.ClassName) && info.NativeWindowHandle != 0)
                     ReplaceNative(new IntPtr(info.NativeWindowHandle), (string)request["text"]);
                 else value.SetValue(text);
@@ -455,6 +462,7 @@ namespace Freefall
                 } while (elapsed.ElapsedMilliseconds < ReadbackMs);
                 return new { error = "unverified_value" };
             } else if (op == "el_press" && t.Node.TryGetCurrentPattern(t.Press, out pattern)) {
+                if (guarded && GetForegroundWindow() != handle) return new { error = "stale_target" };
                 if (pattern is TogglePattern) {
                     var toggle = (TogglePattern)pattern;
                     var before = toggle.Current.ToggleState;

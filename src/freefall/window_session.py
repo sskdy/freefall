@@ -234,9 +234,16 @@ class BackgroundInput:
 
     def __init__(self, target, source=None):
         self.source = source
+        self.focus = None
         self.target = target
         self.selected = None
         self.pressed = None
+
+    def checked_root(self):
+        root = self.target.check()
+        if self.focus and not self.focus.active(self.target):
+            raise RuntimeError("stale_target")
+        return root
 
     def bind_frame(self, frame):
         if self.source is None:
@@ -309,7 +316,7 @@ class BackgroundInput:
         import win32con as c
         import win32gui as gui
 
-        root = self.target.check()
+        root = self.checked_root()
         self._check_child(root, hwnd)
         if hwnd == root or gui.GetWindowRect(hwnd) != tuple(bounds):
             raise RuntimeError("控件已变化")
@@ -385,7 +392,7 @@ class BackgroundInput:
     def edit_snapshot(self, ref):
         import win32gui as gui
 
-        root = self.target.check()
+        root = self.checked_root()
         hwnd = ref.get("hwnd")
         self._check_edit(root, hwnd)
         if hwnd == root or gui.GetWindowRect(hwnd) != tuple(ref["bounds"]):
@@ -426,7 +433,7 @@ class BackgroundInput:
         import win32con as c
         import win32gui as gui
 
-        root = self.target.check()
+        root = self.checked_root()
         if shortcut or cmd.verb == "type":
             self._edit(root, self.selected, keys, cmd.args.get("text"))
             return True
@@ -502,7 +509,7 @@ class BackgroundInput:
 
         from .act.windows import VK_NAMES, WHEEL_DELTA
 
-        root = self.target.check()
+        root = self.checked_root()
         if event.kind == "mouse_move":
             return  # movement only positions the companion
         if event.kind in {"mouse_down", "mouse_up", "scroll"}:

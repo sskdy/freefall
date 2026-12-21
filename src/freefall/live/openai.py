@@ -20,7 +20,7 @@ import certifi
 from websockets.asyncio.client import connect
 from websockets.exceptions import ConnectionClosed
 
-from ..config import _is_loopback, ws_proxy
+from ..config import _is_loopback, direct_gateway, ws_proxy
 from ..providers.base import ProviderError
 from ..types import Frame, ToolSpec
 from .base import LiveEvent, Usage
@@ -41,6 +41,11 @@ def usage_from(u: dict[str, Any]) -> Usage:
     if not o and u.get("output_tokens"):
         out.out_text = int(u["output_tokens"])
     return out
+
+
+class _DirectConnection(connect):
+    def process_redirect(self, exc):
+        return exc
 
 
 class OpenAIRealtimeBackend:
@@ -84,7 +89,7 @@ class OpenAIRealtimeBackend:
 
     def url(self) -> str:
         base = urlsplit(self.base_url)
-        if base.scheme == "http" and not _is_loopback(base.hostname):
+        if base.scheme == "http" and not _is_loopback(base.hostname) and not direct_gateway(self.base_url):
             raise ProviderError("Realtime requires HTTPS outside localhost")
         scheme = {"https": "wss", "http": "ws"}.get(base.scheme, base.scheme)
         return base._replace(scheme=scheme).geturl() + "/realtime?" + urlencode({"model": self.model})
@@ -117,12 +122,14 @@ class OpenAIRealtimeBackend:
     async def connect(self, system: str, tools: Sequence[ToolSpec]) -> None:
         self.close_code = 0
         url = self.url()
-        self._cm = connect(
+        direct = direct_gateway(self.base_url)
+        connector = _DirectConnection if direct else connect
+        self._cm = connector(
             url,
             ssl=ssl.create_default_context(cafile=certifi.where()) if url.startswith("wss://") else None,
             additional_headers={"Authorization": f"Bearer {self._key}"},
             max_size=16 << 20,
-            proxy=ws_proxy(url),
+            proxy=None if direct else ws_proxy(url),
         )
         self._ws = await self._cm.__aenter__()
         await self._send(self.session_update(system, tools))

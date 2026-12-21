@@ -713,6 +713,62 @@ def test_background_local_selection_contracts():
 
 
 @desktop_only
+def test_wpf_waits_for_original_window_after_approval(monkeypatch, tmp_path):
+    import pywintypes
+    import win32con as c
+    import win32gui as gui
+
+    from freefall.desktop import Desktop
+
+    monkeypatch.setenv("FREEFALL_DATA_DIR", str(tmp_path))
+    with fixture_windows() as (target, cover, edit, _), native_controls(target) as send:
+        gui.SetWindowText(edit, "pending")
+        gui.SetWindowPos(cover, c.HWND_NOTOPMOST, 0, 0, 0, 0, c.SWP_NOMOVE | c.SWP_NOSIZE)
+        # Windows can revoke foreground rights while other desktop tests run.
+        # Never force focus away from another user application. Only the
+        # initial acquisition is a prerequisite; both later switches must work.
+        try:
+            gui.SetForegroundWindow(target.hwnd)
+        except pywintypes.error as exc:
+            if exc.winerror != 0:
+                raise
+            pytest.skip("Windows denied initial foreground activation; run this test in its own process")
+        switched = asyncio.Event()
+        actions = []
+
+        def respond(event):
+            if event["type"] == "confirm":
+                if event["action"] and not switched.is_set():
+                    gui.SetForegroundWindow(cover)
+                    switched.set()
+                ui.receive(dict(id=event["id"], allow=True))
+            elif event["type"] == "uia":
+                request = {k: v for k, v in event.items() if k not in {"type", "id"}}
+                assert request["foreground"]
+                ui.receive(dict(id=event["id"], uia=send(**request)))
+            elif event["type"] == "action":
+                actions.append(event)
+
+        ui = Desktop(respond)
+
+        async def scenario():
+            task = asyncio.create_task(ui.run(dict(
+                text="press ctrl+a", local_only=True, background=True, uia=True,
+                authorization="cautious", window=asdict(target), policy={"foreground": True},
+            )))
+            await switched.wait()
+            await asyncio.sleep(0.4)
+            assert gui.GetForegroundWindow() == cover and not task.done()
+            assert not actions and gui.SendMessage(edit, c.EM_GETSEL, 0, 0) == 0
+            gui.SetForegroundWindow(target.hwnd)
+            assert await task == 0
+            assert gui.SendMessage(edit, c.EM_GETSEL, 0, 0) == len("pending") << 16
+            assert len(actions) == 2  # one focus, one shortcut
+
+        asyncio.run(asyncio.wait_for(scenario(), 12))
+
+
+@desktop_only
 def test_local_shortcut_in_covered_window(monkeypatch, tmp_path):
     import win32api
     import win32con as c

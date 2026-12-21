@@ -50,6 +50,7 @@ namespace Freefall
         }
 
         public bool Visible { get { return window.IsVisible; } }
+        public void Pause(bool value) { window.Opacity = value ? 0 : 1; }
 
         public Buddy()
         {

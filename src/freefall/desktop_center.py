@@ -54,7 +54,7 @@ def process_name(window):
 def enforce(data, windows, *, drive=False, relaxed=False):
     policy = data.get("policy", {})
     if not isinstance(policy, dict) or any(type(policy.get(k, False)) is not bool
-                                          for k in ("drive", "voice", "window", "strict")):
+                                          for k in ("drive", "voice", "window", "strict", "foreground")):
         raise ValueError("隐私策略无效")
     excluded = policy.get("excluded", [])
     if not isinstance(excluded, list) or any(not isinstance(x, str) or not x.strip() for x in excluded):

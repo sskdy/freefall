@@ -14,7 +14,7 @@ namespace Freefall
 {
     sealed partial class App
     {
-        const string SetupKey = @"Software\Freefall\Setup";
+        internal const string SetupKey = @"Software\Freefall\Setup";
         bool setupOpen;
         Window setupDialog;
 
