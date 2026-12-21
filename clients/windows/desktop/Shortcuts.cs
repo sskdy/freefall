@@ -33,6 +33,7 @@ namespace Freefall
     {
         public string BrainUrl = "", ExcludedApps = "";
         public bool AllowDrive = true, LocalVoice, RequireWindow;
+        public bool AutoUpdate = true;
         // Also used for legacy JSON without an execution mode and failed reads.
         public string ExecutionMode = "cautious";
         public bool Strict { get { return ExecutionMode == "cautious"; } }

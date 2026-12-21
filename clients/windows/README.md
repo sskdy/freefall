@@ -185,6 +185,42 @@ memory. The optional local task archive can still record the request text.
   screenshot pixels, which can differ from desktop pixels. This replaces
   the clipboard. Preview leaves the clipboard alone.
 
+### Windows desktop updates (from 0.2.7)
+
+Use **设置 → 通用 → 检查更新** or the tray menu. The startup check is enabled
+by default and runs at most once per 24 hours. Turn it off in the same tab.
+Checks contact the public GitHub Releases API for `sskdy/freefall` without
+project credentials. A manual check can run at any time while idle.
+
+Save your work and settings before clicking **立即更新**. Freefall verifies the
+signed manifest and installer, exits, runs the per-user MSI, then reopens.
+The updater does not write user preferences, history or `.env`. Users of 0.2.6
+and earlier need to install a version with this feature manually first.
+
+#### Publishing an update
+
+1. Set `Updates.Version` in `desktop/Updates.cs` and use that version for the
+   WPF MSI built with `packaging/WindowsDesktop.wxs`. Include the Python package
+   data, in particular `windows_update_keys.json`.
+2. On the signing account run the following from the repository root after
+   finalizing the MSI. Substitute the release version.
+
+   ```powershell
+   $version = "0.2.7"
+   .venv/Scripts/python.exe -B scripts/sign-windows-update.py --version $version --msi "build/Freefall-Windows-$version-x64.msi"
+   ```
+
+3. In a draft release tagged `windows-vX.Y.Z`, upload the MSI,
+   `freefall-update.json`, `freefall-update.json.sig` and `SHA256SUMS.txt` together.
+   Check the uploaded digests before publishing. Release text is displayed as
+   plain text. Installation uses only the signed installer metadata.
+
+The Ed25519 private key is protected with Windows DPAPI for the signing account
+at `%LOCALAPPDATA%\FreefallRelease\windows-ed25519.dpapi`. Keep it outside the
+repository and installer. Preserve the signing profile and its recovery material.
+Do not run `--init` for subsequent releases. Losing the signing identity requires
+a manual upgrade unless a replacement public key was shipped in advance.
+
 ### Authorization and verification
 
 Choose **设置 → 隐私 → 任务执行模式**. The preference persists across restarts.

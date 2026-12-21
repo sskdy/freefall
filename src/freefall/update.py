@@ -91,6 +91,7 @@ class Feed:
     allowed: frozenset = GITHUB_HOSTS
     scheme: str = "https"
     keys_file: Path | None = None  # None = the keys shipped in this build
+    tag_prefix: str = ""
 
     @property
     def releases_api(self) -> str:
@@ -317,7 +318,7 @@ class Manifest:
     assets: dict[str, Asset] = field(default_factory=dict)
 
 
-def parse_manifest(raw: bytes) -> Manifest:
+def parse_manifest(raw: bytes, tag_prefix: str = "") -> Manifest:
     """Schema 1 exactly (shared with the release workflow). Anything else is refused."""
     bad = "The update's manifest is not valid, so the update was refused"
     try:
@@ -329,7 +330,7 @@ def parse_manifest(raw: bytes) -> Manifest:
     if data["schema"] != 1 or isinstance(data["schema"], bool):
         raise UpdateError(f"{bad} (schema {data['schema']!r}, this build reads 1).")
     version, tag = data["version"], data["tag"]
-    if not isinstance(version, str) or not SEMVER.fullmatch(version) or tag != f"v{version}":
+    if not isinstance(version, str) or not SEMVER.fullmatch(version) or tag != f"{tag_prefix}v{version}":
         raise UpdateError(f"{bad} (version {version!r}, tag {tag!r}).")
     for k in ("published", "notes_url"):
         if not isinstance(data[k], str):
@@ -365,6 +366,7 @@ class Found:
     manifest: Manifest
     asset: Asset
     release_url: str
+    notes: str = ""
 
     def as_json(self, current: str, feed: Feed) -> dict:
         m, a = self.manifest, self.asset
@@ -375,6 +377,7 @@ class Found:
             "tag": m.tag,
             "published": m.published,
             "notes_url": self.release_url,
+            **({"notes": self.notes} if self.notes else {}),
             "releases_url": feed.releases_page,
             "platform": a.platform,
             "asset": {
@@ -387,20 +390,29 @@ class Found:
         }
 
 
-def pick_release(releases: list, current: tuple[int, int, int]) -> dict | None:
+def pick_release(releases: list, current: tuple[int, int, int], tag_prefix: str = "") -> dict | None:
     """The newest published (not draft, not prerelease) release whose tag is
     vX.Y.Z strictly newer than `current` and that carries the manifest and its
     signature. Never an older or equal one."""
-    best, best_v = None, current
+    best, best_v, signed = None, current, False
     for r in releases if isinstance(releases, list) else []:
         if not isinstance(r, dict) or r.get("draft") is not False or r.get("prerelease") is not False:
             continue
-        v = tag_version(r.get("tag_name") if isinstance(r.get("tag_name"), str) else "")
+        tag = r.get("tag_name")
+        if not isinstance(tag, str) or not tag.startswith(tag_prefix):
+            continue
+        v = tag_version(tag[len(tag_prefix):])
         if v is None or v <= best_v:
             continue
-        names = {a.get("name") for a in r.get("assets") or [] if isinstance(a, dict)}
-        if MANIFEST_NAME in names and SIGNATURE_NAME in names:
+        assets = r.get("assets")
+        names = [a.get("name") for a in assets if isinstance(a, dict)] if isinstance(assets, list) else []
+        complete = MANIFEST_NAME in names and SIGNATURE_NAME in names
+        # Dedicated channels must report an incomplete latest release, never silently skip it.
+        if tag_prefix or complete:
             best, best_v = r, v
+            signed = complete
+    if best is not None and not signed:
+        raise UpdateError("Missing update manifest or signature. Installation refused.")
     return best
 
 
@@ -436,14 +448,16 @@ def _find(feed: Feed, current: tuple[int, int, int], platform: str, keys: list[b
         releases = json.loads(raw)
     except ValueError:
         raise UpdateError("GitHub's answer was not readable. Try again later.") from None
-    rel = pick_release(releases, current)
+    if not isinstance(releases, list):
+        raise UpdateError("Invalid GitHub release list.")
+    rel = pick_release(releases, current, feed.tag_prefix)
     if rel is None:
         return {"status": "up_to_date", "message": "Freefall is up to date."}
     tag = rel["tag_name"]
     manifest_raw = fetch(feed, feed.asset_url(tag, MANIFEST_NAME), MAX_MANIFEST_BYTES, timeout=timeout)
     sig = fetch(feed, feed.asset_url(tag, SIGNATURE_NAME), MAX_SIGNATURE_BYTES, timeout=timeout)
     verify_signature(manifest_raw, sig, keys)  # before anything in it is trusted
-    m = parse_manifest(manifest_raw)
+    m = parse_manifest(manifest_raw, feed.tag_prefix)
     if m.tag != tag:
         raise UpdateError(f"The signed manifest is for {m.tag}, not {tag}, so the update was refused.")
     if parse_version(m.version) <= current:
@@ -455,7 +469,9 @@ def _find(feed: Feed, current: tuple[int, int, int], platform: str, keys: list[b
             "version": m.version,
             "message": f"Freefall {m.version} has no build for this computer ({platform}).",
         }
-    return Found(m, asset, feed.download_base + f"/{feed.repo}/releases/tag/{tag}")
+    notes = rel.get("body")
+    return Found(m, asset, feed.download_base + f"/{feed.repo}/releases/tag/{tag}",
+                 notes[:2000] if feed.tag_prefix and isinstance(notes, str) else "")
 
 
 # ---------------------------------------------------------------- download
@@ -466,6 +482,7 @@ def download(
     feed: Feed | None = None,
     timeout: float = TIMEOUT,
     progress: Callable[[int, int], None] | None = None,
+    expected_version: str | None = None,
 ) -> dict:
     """Check again, then stream the installer into `to_dir` with the
     manifest's size as a hard cap and keep it only when its SHA-256 matches.
@@ -480,6 +497,8 @@ def download(
     if isinstance(found, dict):
         raise UpdateError(found["message"])
     a = found.asset
+    if expected_version is not None and found.manifest.version != expected_version:
+        raise UpdateError("Release changed. Check for updates again.")
     out_dir = Path(to_dir)
     out_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
     final = out_dir / a.name

@@ -24,7 +24,7 @@ namespace Freefall
         public bool Reusable { get { return !disposed && host && !Submitted && !child.HasExited; } }
         public enum Request { Session, Models, Windows, Host }
 
-        public Worker(Request request = Request.Session)
+        internal static ProcessStartInfo Python(string arguments)
         {
             string root = Directory.GetParent(AppDomain.CurrentDomain.BaseDirectory.TrimEnd('\\')).FullName;
             string python = Path.Combine(root, @"brain\python\python.exe");
@@ -32,15 +32,20 @@ namespace Freefall
                 python = Path.Combine(root, @".venv\Scripts\python.exe");
             if (!File.Exists(python))
                 throw new FileNotFoundException("找不到 Freefall 的 Python 环境，请先按 Windows 说明构建。");
-            string option = request == Request.Models ? " --models" : request == Request.Windows ? " --windows" : "";
-            host = request == Request.Host;
-            if (host) option = " --serve";
-            if (request != Request.Windows) option = " --project-env" + option;
-            child.StartInfo = new ProcessStartInfo(python, "-I -B -X utf8 -m freefall.desktop" + option) {
+            return new ProcessStartInfo(python, "-I -B -X utf8 -m " + arguments) {
                 UseShellExecute = false, CreateNoWindow = true, WorkingDirectory = root,
                 RedirectStandardInput = true, RedirectStandardOutput = true,
                 StandardOutputEncoding = Encoding.UTF8, RedirectStandardError = true
             };
+        }
+
+        public Worker(Request request = Request.Session)
+        {
+            string option = request == Request.Models ? " --models" : request == Request.Windows ? " --windows" : "";
+            host = request == Request.Host;
+            if (host) option = " --serve";
+            if (request != Request.Windows) option = " --project-env" + option;
+            child.StartInfo = Python("freefall.desktop" + option);
             child.ErrorDataReceived += delegate { }; // diagnostics never become control events
             child.Start();
             child.BeginErrorReadLine();

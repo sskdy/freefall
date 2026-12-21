@@ -65,6 +65,9 @@ namespace Freefall
                 settings.MaxHeight = SystemParameters.WorkArea.Height;
                 CaptureProtection.Register(settings);
                 Pref<CheckBox>("Startup").IsChecked = DesktopOptions.Startup;
+                Pref<TextBlock>("CurrentVersion").Text = "Freefall Windows  " + Updates.Version;
+                Pref<CheckBox>("AutoUpdate").IsChecked = options.AutoUpdate;
+                ButtonFor("CheckUpdates").Click += delegate { CheckUpdates(false); };
                 Pref<CheckBox>("Tray").IsChecked = options.Tray;
                 Pref<CheckBox>("Single").IsChecked = options.Single;
                 Pref<CheckBox>("Buddy").IsChecked = options.Buddy;
@@ -135,6 +138,7 @@ namespace Freefall
                         if (spec.Length == 0 || spec.Length > 160) throw new ArgumentException("请选择规划模型");
                         var draft = Draft();
                         Bind(new DesktopOptions {
+                            AutoUpdate = Checked("AutoUpdate"),
                             BrainUrl = Address(Pref<TextBox>("BrainUrl").Text, "wss", "ws"), Profiles = profiles.ToArray(),
                             AllowDrive = Checked("AllowDrive"), ExecutionMode = (string)Pref<ComboBox>("ExecutionMode").SelectedValue,
                             RequireWindow = Checked("RequireWindow"),

@@ -54,6 +54,45 @@ def release(feed_dir, version, priv, **kw):
     return write_release(feed_dir, version, {"macos-arm64": DMG}, priv, **kw)
 
 
+def test_windows_channel(gh, feed_dir, key, tmp_path):
+    from dataclasses import replace
+    from freefall.desktop_update import CHANNEL, make_manifest
+
+    priv, keys = key
+    channel = replace(feed(gh, keys), tag_prefix=CHANNEL.tag_prefix)
+    version = "0.10.0"
+    installer = tmp_path / f"Freefall-Windows-{version}-x64.msi"
+    installer.write_bytes(b"test installer")
+    raw = make_manifest(installer, version)
+    tag = json.loads(raw)["tag"]
+    assert tag == "windows-v0.10.0"
+    folder = feed_dir / tag
+    folder.mkdir()
+    (folder / installer.name).write_bytes(installer.read_bytes())
+    (folder / update.MANIFEST_NAME).write_bytes(raw)
+    (folder / update.SIGNATURE_NAME).write_bytes(sign(priv, raw))
+    row = dict(tag_name=tag, draft=False, prerelease=False, body="New features",
+               assets=[dict(name=f.name) for f in folder.iterdir()])
+    listing = feed_dir / "releases.json"
+    listing.write_text(json.dumps([dict(row, tag_name="v99.0.0"), dict(row, draft=True), row]))
+    assert update.check(version, "windows-x64", channel)["status"] == "up_to_date"
+    found = update.check("0.9.0", "windows-x64", channel)
+    assert found["notes"] == "New features"
+    with pytest.raises(UpdateError):
+        update.download("0.9.0", tmp_path / "out", "windows-x64", channel, expected_version="0.9.9")
+    result = update.download("0.9.0", tmp_path / "out", "windows-x64", channel, expected_version=version)
+    assert Path(result["path"]).read_bytes() == installer.read_bytes()
+    (folder / installer.name).write_bytes(b"fake installer")
+    with pytest.raises(UpdateError, match="SHA-256"):
+        update.download("0.9.0", tmp_path / "other", "windows-x64", channel)
+    (folder / update.SIGNATURE_NAME).write_bytes(sign(priv, raw + b"bad"))
+    with pytest.raises(UpdateError, match="signed"):
+        update.check("0.9.0", "windows-x64", channel)
+    listing.write_text(json.dumps([dict(row, assets=[])]))
+    with pytest.raises(UpdateError, match="manifest"):
+        update.check("0.9.0", "windows-x64", channel)
+
+
 # ---------------------------------------------------------------- choosing
 def test_newer_release_found(gh, feed_dir, key):
     priv, keys = key

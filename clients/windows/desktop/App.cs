@@ -313,6 +313,7 @@ namespace Freefall
                 if (worker != null) { e.Cancel = true; Stop(); }
             };
             panel.Closed += delegate {
+                CancelUpdate();
                 foregroundTimer.Stop();
                 Microsoft.Win32.SystemEvents.UserPreferenceChanged -= WatchTheme;
                 if (automation != null) automation.Dispose();
@@ -346,6 +347,7 @@ namespace Freefall
                 menu.Items.Add("打开 Freefall", null, (s, e) => ShowPanel());
                 menu.Items.Add("启动引导与诊断", null, (s,e) => { ShowPanel(); ShowSetup(); });
                 menu.Items.Add("设置", null, (s,e) => { ShowPanel(); ShowSettings(); });
+                menu.Items.Add("检查更新", null, (s,e) => CheckUpdates(false));
                 menu.Items.Add("停止任务", null, (s, e) => Stop());
                 menu.Items.Add("清除屏幕标注", null, (s, e) => ink.Clear());
                 menu.Items.Add("退出", null, (s, e) => panel.Close());
@@ -387,6 +389,7 @@ namespace Freefall
                 input.Focus();
                 if (!smoke && !SetupComplete()) ShowSetup();
                 else if (!smoke && options.Tray) Collapse();
+                if (!smoke && options.AutoUpdate && !closing) CheckUpdates(true);
                 if (smoke) {
                     CheckPresentation();
                     Smoke.CheckSettings();
@@ -416,6 +419,7 @@ namespace Freefall
         {
             if (message == HotKey) {
                 handled = true;
+                if (updateDialogOpen) return IntPtr.Zero;
                 var action = bindings.Resolve(options.Keys, w.ToInt32());
                 if (settings != null && action != ShortcutAction.Unknown && RecordExisting(action)) return IntPtr.Zero;
                 if (action == ShortcutAction.Stop) {
@@ -720,6 +724,7 @@ namespace Freefall
 
         async Task Start(bool writeReply = false)
         {
+            if (updateDialogOpen) return;
             if (worker != null || !(writeReply ? Btn("WriteReply") : Btn("Start")).IsEnabled) return;
             writing = writeReply;
             if (!writing) SetReply("");
@@ -1094,6 +1099,7 @@ namespace Freefall
         [STAThread]
         public static int Main(string[] args)
         {
+            if (args.Length == 4 && args[0] == "--apply-update") return Updates.Apply(args);
             if (args.Length == 1 && args[0] == "--uia") return Automation.Run();
             bool test = args.Length == 1 && args[0] == "--smoke";
             bool first;

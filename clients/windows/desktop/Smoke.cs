@@ -14,6 +14,14 @@ namespace Freefall
         {
             var json = new JavaScriptSerializer();
             var first = DesktopOptions.Restore(null, false);
+            if (!first.AutoUpdate || !DesktopOptions.Restore("{}", true).AutoUpdate)
+                throw new InvalidOperationException("Missing startup update preference");
+            first.AutoUpdate = false;
+            if (DesktopOptions.Restore(json.Serialize(first), true).AutoUpdate)
+                throw new InvalidOperationException("Lost disabled update preference");
+            var now = DateTime.UtcNow;
+            if (Updates.Due(now, now) || !Updates.Due(now.AddDays(-1), now))
+                throw new InvalidOperationException("Unexpected update check frequency");
             if (first.ExecutionMode != "autonomous" ||
                 DesktopOptions.Restore(json.Serialize(first), true).ExecutionMode != first.ExecutionMode)
                 throw new InvalidOperationException("First-run mode did not persist");
@@ -92,9 +100,31 @@ namespace Freefall
                 throw new InvalidOperationException("History search or timing display failed");
         }
 
+        static void CheckUpdateHandoff()
+        {
+            var current = new Version(Updates.Version);
+            string next = new Version(current.Major, current.Minor, current.Build + 1).ToString();
+            string folder = System.IO.Path.Combine(Updates.Root, Guid.NewGuid().ToString("N"));
+            System.IO.Directory.CreateDirectory(folder);
+            try {
+                var bytes = System.Text.Encoding.UTF8.GetBytes("offline handoff fixture");
+                string path = System.IO.Path.Combine(folder, "Freefall-Windows-" + next + "-x64.msi");
+                System.IO.File.WriteAllBytes(path, bytes);
+                using (var sha = System.Security.Cryptography.SHA256.Create()) {
+                    var digest = BitConverter.ToString(sha.ComputeHash(bytes)).Replace("-", "").ToLowerInvariant();
+                    Updates.Launch(folder, next, digest, false);
+                }
+                if (System.IO.File.Exists(path)) throw new InvalidOperationException("Cancelled update left an installer");
+            } finally { Updates.Clean(folder); }
+        }
+
         public static void CheckSettings()
         {
+            CheckUpdateHandoff();
             var dialog = App.Load("Settings.xaml");
+            var update = App.Load("Update.xaml");
+            if (dialog.FindName("CheckUpdates") == null || update.FindName("Install") == null ||
+                update.FindName("Progress") == null) throw new InvalidOperationException("Missing update controls");
             if (dialog.FindName("SpeechModels") == null || dialog.FindName("KeyFields") == null)
                 throw new InvalidOperationException("Missing preference controls");
             var json = new JavaScriptSerializer();
